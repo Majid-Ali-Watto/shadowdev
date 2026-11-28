@@ -139,4 +139,10 @@ through nvm, Java, a browser) gets an image of its own, `FROM shadowdev` with th
 `docker-compose.yml`. Toolchains under the user's home are seen by the sandbox as on a host
 (`SANDBOX_HOME_TOOLS`).
 
+Everything the image is built from is pinned: the base images by digest, the `claude` CLI at an
+exact version, and the Python packages by `uv.lock`'s hashes. A rebuild never pulls in whatever was
+published last. Dependabot (`.github/dependabot.yml`) proposes newer base images and Python packages
+a week after their release; a newer `claude` is an edit to the `Dockerfile`. Either way, check it
+with `make docker-test`, then `make docker-up`.
+
 Use either Docker or the service on one machine, not both, for the same reason as below.

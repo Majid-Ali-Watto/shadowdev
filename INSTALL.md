@@ -14,13 +14,21 @@ On macOS and Windows, ShadowDev runs in a Linux container that brings them along
 | Your computer | How | Guide |
 |---|---|---|
 | **Linux server** (the team's, permanent) | directly, as a service | [2A](#2a-linux-directly), then [deploy/README.md](deploy/README.md) |
-| **Linux desktop or laptop** | directly, or in Docker | [2A](#2a-linux-directly) or [2D](#2d-linux-with-docker) |
+| **Linux desktop or laptop** | in Docker (or directly) | [2D](#2d-linux-with-docker) (or [2A](#2a-linux-directly)) |
 | **macOS** (Apple silicon or Intel) | in Docker | [2B](#2b-macos-docker-desktop) |
 | **Windows 10/11** | in Docker, from WSL2 | [2C](#2c-windows-docker-desktop-and-wsl2) |
 
 Whichever you pick, do step 2 first, then your section, then steps 3 to 5. Running directly and
 running in Docker use the same `.env` and `data/`, so you can switch later without losing anything
 (but never run both on one checkout at the same time).
+
+On a desktop or laptop, prefer Docker. The sandbox shares the network of whatever runs it, so run
+directly, a setup or test command (code shaped by whoever writes the Jira issues, and the packages it
+installs) can reach the services on your machine's `localhost` (a dev database, a local admin page)
+and your desktop session's sockets. In Docker it has the container's network: those are out of
+reach, while npm, uv and the internet still work. Services you start listening on every address
+(`0.0.0.0`) can still be reached through Docker's network, so bind them to `127.0.0.1`. A team's
+server, with no desktop and only ShadowDev on it, is fine run directly (2A).
 
 ## 2. Before you start (every system)
 

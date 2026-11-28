@@ -1,0 +1,43 @@
+# Pull requests that move the pinned versions on: the Docker base images (by tag and digest), the
+# GitHub Actions (by commit), and the Python packages in uv.lock. Each waits a week after a release
+# (cooldown), so a compromised version is usually found and pulled before it is proposed here.
+#
+# Not covered: the claude CLI version, an npm install inside the Dockerfile; move it by hand. CI skips
+# Dockerfile-only changes (ci.yml, paths-ignore), so check an image update with `make docker-test`.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      images:
+        patterns: ["*"]
+    ignore:
+      # A new node or Python line is a decision (what projects' commands run with), not an update.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        patterns: ["*"]

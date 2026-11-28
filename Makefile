@@ -11,7 +11,7 @@ help:  ## list these commands
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
 
 install:  ## create .venv with the dependencies (and ruff)
-	uv sync
+	uv sync --locked
 
 up:  ## start the server (needs .env, bwrap, claude)
 	$(PY) -m shadowdev

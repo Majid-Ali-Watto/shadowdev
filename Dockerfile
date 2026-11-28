@@ -6,9 +6,10 @@
 # toolchains they usually need: node and npm, and uv for Python. A project that needs more (Java, Go,
 # a browser for its tests) gets a FROM shadowdev image of its own with those added.
 
-FROM node:22.21.1-bookworm-slim AS node
+# Base images by tag and digest: a tag can be moved to other content, a digest can't.
+FROM node:22.21.1-bookworm-slim@sha256:25b3eb23a00590b7499f2a2ce939322727fcce1b15fdd69754fcd09536a3ae2c AS node
 
-FROM python:3.12.12-slim-bookworm
+FROM python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c
 
 # git, the sandbox, prlimit (util-linux), what tools fetching over https need, and the time zones
 # developers' working hours are in (tzdata).
@@ -16,17 +17,21 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git bubblewrap util-linux ca-certificates curl tini tzdata \
  && rm -rf /var/lib/apt/lists/*
 
-# node and npm (outside $HOME, so the sandbox sees them read-only), the claude CLI, and uv.
+# node and npm (outside $HOME, so the sandbox sees them read-only), the claude CLI at an exact version
+# (its install script runs as root: never whatever was published last), and uv.
 COPY --from=node /usr/local/bin/node /usr/local/bin/
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
- && npm install -g --no-fund --no-audit @anthropic-ai/claude-code \
+ && npm install -g --no-fund --no-audit @anthropic-ai/claude-code@2.1.330 \
  && npm cache clean --force
-COPY --from=ghcr.io/astral-sh/uv:0.9.5 /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.9.5@sha256:f459f6f73a8c4ef5d69f4e6fbbdb8af751d6fa40ec34b39a1ab469acd6e289b7 /uv /uvx /usr/local/bin/
 
-# ShadowDev's one dependency, as uv.lock has it.
-RUN pip install --no-cache-dir cryptography==50.0.2
+# ShadowDev's one dependency and what it needs, exactly as uv.lock has them, checked against its hashes.
+COPY pyproject.toml uv.lock /tmp/lock/
+RUN uv export --frozen --no-dev --no-emit-project --project /tmp/lock \
+  | pip install --no-cache-dir --no-deps --require-hashes -r /dev/stdin \
+ && rm -rf /tmp/lock
 
 # A user of its own, not root. HOST_UID/HOST_GID: the host user's, so files in the mounted data/ stay
 # theirs (`make docker-up` passes them). A group with that ID may exist already (macOS's staff, 20).
