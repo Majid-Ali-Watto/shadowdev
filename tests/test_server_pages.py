@@ -232,6 +232,13 @@ class PagesWebTest(WebTest):
     def test_bad_requests_are_answered_not_crashed(self):
         self.sign_in()
         self.assertEqual(self.request("POST", "/github", headers={"Content-Length": "x"})[0], 413)
+        self.assertEqual(self.request("POST", "/github", {f"f{i}": "1" for i in range(401)})[0], 413)  # too many fields
+        # The stdlib's own errors: no Python version, no echo of the request, nosniff like the app's.
+        status, _, body = self.request("PUT", "/<b>x</b>")
+        self.assertEqual(status, 501)
+        self.assertNotIn("<b>", body)
+        self.assertNotIn("Python", self.headers.get("Server", ""))
+        self.assertEqual(self.headers["X-Content-Type-Options"], "nosniff")
         with mock.patch.object(self.app.accounts, "set_paused", side_effect=RuntimeError("bug")), \
                 self.assertLogs("shadowdev", "ERROR"):
             self.assertEqual(self.request("POST", "/pause", {"csrf": self.csrf()})[0], 500)

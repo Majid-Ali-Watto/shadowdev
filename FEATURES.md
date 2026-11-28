@@ -82,6 +82,7 @@ flowchart LR
 - **Working hours.** Work runs any time; PRs and comments others see wait for your hours.
 - **Stop and pause.** Stop any run, or pause everything; settings are kept.
 - **Overview.** A dashboard: what needs you, what runs, PRs in review, Claude usage, held work.
+- **How PRs did.** Merged, merged as opened, and the fixes they took; by project and by model.
 - **Recent runs.** Live progress, logs, time and cost; search, filter, delete.
 - **Live logs.** Your runs' log lines as they happen, like a terminal.
 - **Asks first.** Deleting, stopping, saving changes and signing out are confirmed in a dialog.
@@ -121,4 +122,5 @@ flowchart LR
 - **Your issues only.** Assigned to you, checked against Jira before each run.
 - **Encrypted tokens.** Never shown back, never in a URL or log.
 - **Tests can't cheat.** Setup and test commands may not change committed code; no new failures allowed.
+- **Nothing risky pushed.** A change never edits CI workflows or carries a token or private key.
 - **Humans approve.** PRs still need your team's review; CI stays the judge of tests.

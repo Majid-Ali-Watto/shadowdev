@@ -5,7 +5,7 @@ import time
 from ..automation import limits as claude_limits
 from ..automation.agent import claude_config_dir
 from ..config import Config
-from ..models.overview import WEEK, ClaudeUsage, Held, Overview
+from ..models.overview import OUTCOME_DAYS, WEEK, ClaudeUsage, Held, Overview
 from ..models.user import User
 from ..repositories.held import HeldRepository
 from ..repositories.projects import ProjectRepository
@@ -24,7 +24,9 @@ class OverviewService:
         return Overview(
             needs=self.runs.needing(user.id, since), active=self.runs.active(user.id),
             at_once=user.limits.max_parallel_runs, totals=self.runs.totals(user.id, since),
-            prs=self.reviews.prs_of(user.id), claude=self._claude(user, now), held=self._held(user, now))
+            prs=self.reviews.prs_of(user.id), claude=self._claude(user, now), held=self._held(user, now),
+            by_project=self.reviews.outcomes(user.id, now - OUTCOME_DAYS * 86400, "project"),
+            by_model=self.reviews.outcomes(user.id, now - OUTCOME_DAYS * 86400, "model"))
 
     def _claude(self, user: User, now: float) -> list[ClaudeUsage]:
         usage = claude_limits.USAGE

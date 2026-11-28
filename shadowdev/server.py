@@ -1,5 +1,6 @@
 """HTTP server: dispatches each request to its route (see routes/), and starts the run queue."""
 import io
+import json
 import logging
 import signal
 import socket
@@ -73,6 +74,21 @@ def make_handler(app: App, limiter: RateLimiter | None = None) -> type[BaseHTTPR
 
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_SECONDS
+        server_version, sys_version = "ShadowDev", ""  # not which Python answers
+
+        def send_error(self, code, message=None, explain=None):
+            """The stdlib's own answers (a malformed request, a method no route has): JSON like the app's,
+            with only the status's standard phrase, never an echo of the request."""
+            body = json.dumps({"status": self.responses.get(code, ("error",))[0].lower()}).encode()
+            self.close_connection = True
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD" and code >= 200 and code not in (204, 304):
+                self.wfile.write(body)
 
         def setup(self) -> None:
             super().setup()

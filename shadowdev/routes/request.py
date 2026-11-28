@@ -110,7 +110,10 @@ class Request:
         if not 0 <= length <= MAX_FORM_BYTES:
             return None
         # Blank values are kept: the project form's repo fields are matched up by position.
-        return parse_qs(self.read_body(length).decode(errors="replace"), keep_blank_values=True, max_num_fields=400)
+        try:
+            return parse_qs(self.read_body(length).decode(errors="replace"), keep_blank_values=True, max_num_fields=400)
+        except ValueError:  # more fields than that
+            return None
 
     def same_origin(self) -> bool:
         """The form came from ShadowDev's own page: its PUBLIC_URL origin. Host is not trusted (a proxy

@@ -127,7 +127,11 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
   - Only a project's owner edits it, and only while their GitHub account can push to all its repos;
     projects are visible only to developers with a Jira account on the project's site.
   - Setup/test commands must not change what is committed (`verify.check` compares
-    `gitops.snapshot` before and after).
+    `gitops.snapshot` before and after). A command writes only its own clone or worktree and its
+    report folder (`sandbox.wrap_command`): never another clone, nor scratch, where ShadowDev writes.
+  - A change is never pushed when it edits CI configuration (`verify.CI_CONFIG`: CI runs it with the
+    repo's secrets) or adds a credential (`verify.CODE_SECRET_RE`): `verify.unshippable`, checked in
+    `workspace.heal`, which every flow that pushes goes through.
   - Atlassian's personal data reporting (`services/privacy.py`) must keep erasing closed accounts:
     any new place that stores Atlassian personal data must be cleared by `erase_closed_jira`.
   - Only sites in `JIRA_SITES` can sign in. Connecting another Jira account starts with a
@@ -175,7 +179,9 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
   `automation.pipeline.{ClaudeSession, Slack, send_mail}` (emails from releases too), `automation.review.{ClaudeSession, Slack}`,
   `services.reviews.{GitHub, Slack, address_review, fix_ci, fix_conflicts, review_pr}`, `services.notifications.Slack`,
   `services.outbox.{GitHub, jira_client, Slack}`.
-- `verify.BASELINES` caches baseline results across runs; tests clear it in `setUp`. Tests that
+- `verify.BASELINES` caches baseline results across runs, and across restarts in the database once
+  `build_app` hands it `repositories/baselines.py` (results only, never output); tests clear it,
+  store and all, in `setUp`. Tests that
   record Claude usage clear `limits.USAGE` the same way.
 - `tests/__init__.py` points `tempfile` at one folder that is deleted when the tests end; keep using
   `tempfile.mkdtemp()` in tests, never a fixed path.

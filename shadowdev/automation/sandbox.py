@@ -88,9 +88,10 @@ def _tmpfs(path: str, cfg: Config) -> list[str]:
 
 
 def wrap(argv: list[str], cfg: Config, writable: list[Path], readonly: list[tuple[Path, Path]] = (),
-         cache: str | None = None) -> list[str]:
+         cache: str | None = None, visible: list[Path] = ()) -> list[str]:
     """argv running `argv` in the sandbox, with `writable` as the only writable paths (and the project's
-    package caches, `cache` being its key), and `readonly` (source, target) mounted read-only on top."""
+    package caches, `cache` being its key), `visible` read-only under them, and `readonly` (source,
+    target) mounted read-only on top."""
     home = Path.home()
     args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             *_tmpfs("/tmp", cfg), "--tmpfs", "/run", *_tmpfs(str(home), cfg),  # noqa: S108
@@ -114,6 +115,9 @@ def wrap(argv: list[str], cfg: Config, writable: list[Path], readonly: list[tupl
             host = cfg.cache_root / cache / rel
             host.mkdir(parents=True, exist_ok=True)
             args += ["--bind", str(host), str(home / rel)]
+    for path in visible:
+        if path.exists():
+            args += ["--ro-bind", str(path), str(path)]
     for path in writable:
         if path.exists():
             args += ["--bind", str(path), str(path)]
@@ -123,14 +127,21 @@ def wrap(argv: list[str], cfg: Config, writable: list[Path], readonly: list[tupl
     return [*args, "--", *argv]
 
 
-def wrap_command(command: str, cfg: Config, cwd: Path) -> list[str]:
-    """A project setup/test command (shell) in the sandbox: its run's folders are writable, and its
-    clones' git dirs read-only."""
+def wrap_command(command: str, cfg: Config, cwd: Path, also: list[Path] = ()) -> list[str]:
+    """A project setup/test command (shell) in the sandbox. Writable: only the folder it runs in (its
+    clone, or a baseline or regression worktree in scratch) and `also` (its test report folder), each
+    mounted, so it can't be swapped for a link. The run's other folders are only readable: one repo's
+    commands can't plant a change in another, which that repo's checks would never see, nor links in
+    scratch where ShadowDev itself writes (its indexes, worktrees and report folders). The clones' git
+    dirs are read-only."""
     dirs = run_dirs(cfg, cwd)
     if not dirs:  # not inside a run's folders: nothing is writable, and there are no clones
         return wrap(["sh", "-c", command], cfg, [])
-    workspace = dirs[0]
-    return wrap(["sh", "-c", command], cfg, dirs, git_mounts(workspace), cache_key(workspace))
+    workspace, scratch = dirs
+    parts = cwd.resolve().relative_to(cfg.worktree_root.resolve()).parts
+    depth = 2 if parts[0] == workspace.name else 3  # <workspace>/<clone>, <scratch>/<baseline|regression>/<repo>
+    own = [cfg.worktree_root.joinpath(*parts[:depth])] if len(parts) >= depth else []
+    return wrap(["sh", "-c", command], cfg, [*own, *also], git_mounts(workspace), cache_key(workspace), dirs)
 
 
 @functools.cache

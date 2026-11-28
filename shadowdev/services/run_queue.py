@@ -356,9 +356,11 @@ class RunQueue:
             log.info("stopped %d run(s) (developer %s, projects %s)", len(tokens), user_id, project_ids)
         return len(tokens)
 
-    def _track(self, user_id: int, project_id: int, repo, number: int, branch: str, slack) -> None:
+    def _track(self, user_id: int, project_id: int, run_id: int, repo, number: int, branch: str, slack) -> None:
         if self.reviews:
-            self.reviews.track_pr(user_id, project_id, repo.name, repo.github, number, branch, slack)
+            run = self.runs.get(user_id, run_id)
+            self.reviews.track_pr(user_id, project_id, repo.name, repo.github, number, branch, slack,
+                                  run["model"] if run else "")
 
     def _announce(self, batch: int) -> None:
         """Once the last run of a batch has ended: one review request in Slack for all the PRs its
@@ -452,7 +454,7 @@ class RunQueue:
                 status, message = process_issues(list(job.keys), project, actor, cfg, jira, github,
                                                  cancel=token, note=job.note, on_model=on_model,
                                                  on_pr=lambda repo, number, branch, slack: self._track(
-                                                     user_id, project_id, repo, number, branch, slack),
+                                                     user_id, project_id, run_id, repo, number, branch, slack),
                                                  asked=asked, on_questions=lambda q: self.runs.set_questions(run_id, q),
                                                  only=tuple(r for r in job.repos if project.repo(r)), announce=announce,
                                                  hold=(lambda publication: self.held.hold_publication(

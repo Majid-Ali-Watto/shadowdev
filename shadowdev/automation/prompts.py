@@ -506,10 +506,18 @@ you. You cannot run commands; the repository's test suite will be run for you af
 failures reported back. In your summary, say in a sentence or two how you resolved them."""
 
 
+MAX_MARKED_BYTES = 20 * 1024**2  # a conflicted file is searched for markers this far
+
+
 def markers_left(worktree: Path, files: list[str]) -> str | None:
     """Why a resolution can't be used: the files still holding conflict markers, or None."""
-    left = [f for f in files if (worktree / f).is_file()
-            and CONFLICT_MARKER_RE.search((worktree / f).read_text(errors="replace"))]
+    def marked(path: Path) -> bool:  # the PR's own files: never through a link, never more than MAX_MARKED_BYTES
+        if path.is_symlink() or not path.is_file():
+            return False
+        with path.open("rb") as f:
+            return bool(CONFLICT_MARKER_RE.search(f.read(MAX_MARKED_BYTES).decode(errors="replace")))
+
+    left = [f for f in files if marked(worktree / f)]
     return f"conflict markers are still in {', '.join(left)}: resolve every conflict and remove them" if left else None
 
 

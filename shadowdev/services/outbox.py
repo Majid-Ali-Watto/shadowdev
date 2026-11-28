@@ -92,7 +92,13 @@ class Outbox:
             together = row["batch"] if row["kind"] == "prs" and row["batch"] else -row["id"]
             groups.setdefault((row["user_id"], row["project_id"], together), []).append(row)
         sent = 0
+        paused = {uid: p for uid, (p, _) in self.users.timings().items()} if groups else {}
         for (user_id, project_id, _), rows in groups.items():
+            # Outside the hours (or paused), nothing is loaded: the settings alone say so. One who left
+            # the project has none, and is loaded to drop what waits.
+            settings = self.users.subscriptions.joined(user_id, project_id)
+            if settings and (paused.get(user_id) or not settings.at_work(now)):
+                continue
             with self._sending:
                 if self._closing:
                     break
@@ -173,10 +179,12 @@ class Outbox:
     def _open_prs(self, row, project: Project, user: User, actor: Actor, client, announce: Callable | None) -> None:
         publication = Publication.from_json(row["data"])
         label = ", ".join(publication.keys)
+        run = self.runs.get(user.id, row["run_id"]) if row["run_id"] else None
         log.info("%s: opening the PRs that waited for %s's working hours", label, user.display_name)
         status, message = open_prs(publication, project, actor, client("jira"), client("github"), label,
                                    on_pr=lambda repo, number, branch, slack: self.reviews.track_pr(
-                                       user.id, project.id, repo.name, repo.github, number, branch, slack),
+                                       user.id, project.id, repo.name, repo.github, number, branch, slack,
+                                       run["model"] if run else ""),
                                    announce=announce)
         if row["run_id"]:
             self.runs.update(row["run_id"], status, message)

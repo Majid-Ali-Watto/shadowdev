@@ -5,7 +5,10 @@ $SHADOWDEV_REPORT_DIR. The same command is first run on the untouched base branc
 base commit, shared by parallel runs); tests that already fail there are not held against
 the change.
 """
+import hashlib
+import json
 import logging
+import re
 import shutil
 import subprocess
 import threading
@@ -14,6 +17,7 @@ import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from ..config import Config
 from ..models.project import Repo
@@ -29,6 +33,15 @@ MAX_REPORTS = 500
 REPORT_DIR_ENV = "SHADOWDEV_REPORT_DIR"
 MAX_BASELINES = 64  # baseline results kept (by repo, base commit and commands); the oldest go first
 NOT_TESTED = "no test command is set for this repo, so the change was not tested"
+# What a change never touches: CI runs these with the repository's secrets, so a change to them,
+# written from an issue, a review comment or CI output, could hand those secrets to whoever wrote it.
+CI_CONFIG = (".github/workflows/", ".github/actions/")
+# Credentials in full, not just a prefix (code may well name one, as a pattern): a change carrying
+# one would publish it under the developer's name. Claude's own token is one of them.
+CODE_SECRET_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|sk-ant-[A-Za-z0-9_-]{20,}|xox[abpr]-[A-Za-z0-9-]{20,}"
+    r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk_live_[0-9A-Za-z]{20,}|ATATT3[A-Za-z0-9_=-]{20,})"
+    r"|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")
 
 
 @dataclass
@@ -55,15 +68,17 @@ class Checkout:
         return self.clone.path
 
 
-def run_command(cwd: Path, command: str, cfg: Config, label: str, cancel: CancelToken = NEVER, **env: str) -> tuple[bool, str]:
-    """Run a project command (setup/test) in the sandbox: it executes code Claude wrote.
+def run_command(cwd: Path, command: str, cfg: Config, label: str, cancel: CancelToken = NEVER, writable: list[Path] = (),
+                **env: str) -> tuple[bool, str]:
+    """Run a project command (setup/test) in the sandbox: it executes code Claude wrote. It may write
+    only in `cwd`'s clone or worktree and in `writable` (sandbox.wrap_command).
     Limits: cfg.command_timeout_seconds, MAX_FILE_BYTES per file written, and only the last
     OUTPUT_LIMIT characters of its output are kept in memory. Logged with `label`."""
     first_line = command.strip().splitlines()[0]
     log.info("%s: $ %s%s", label, first_line, " …" if "\n" in command.strip() else "")
     started, timeout = time.monotonic(), cfg.command_timeout_seconds
     argv = [*sandbox.limits_prefix(cfg), "prlimit", f"--fsize={MAX_FILE_BYTES}", "--core=0", "--",
-            *sandbox.wrap_command(command, cfg, cwd)]
+            *sandbox.wrap_command(command, cfg, cwd, writable)]
     proc = subprocess.Popen(argv, cwd=cwd, env=sandbox.env(Path.home(), **env),
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     watchdog = threading.Timer(timeout, proc.kill)
@@ -116,7 +131,7 @@ def junit_results(report_dir: Path) -> tuple[set[str], set[str]]:
 def run_tests(repo: Repo, cwd: Path, report_dir: Path, cfg: Config, label: str, cancel: CancelToken = NEVER) -> TestRun:
     shutil.rmtree(report_dir, ignore_errors=True)
     report_dir.mkdir(parents=True)
-    ok, output = run_command(cwd, repo.test, cfg, label, cancel, **{REPORT_DIR_ENV: str(report_dir)})
+    ok, output = run_command(cwd, repo.test, cfg, label, cancel, [report_dir], **{REPORT_DIR_ENV: str(report_dir)})
     reports, failures = junit_results(report_dir)
     log.info("%s: %d report(s), %d failing test(s)", label, len(reports), len(failures))
     return TestRun(ok, f"[{repo.name}] $ {repo.test}\n{output}", reports, failures)
@@ -144,16 +159,47 @@ def measure_baseline(c: Checkout, commit: str, scratch: Path, cfg: Config) -> Te
         gitops.git(c.clone, "worktree", "remove", "--force", str(path))
 
 
+class BaselineStore(Protocol):
+    """Where baselines outlive the process (repositories/baselines.py): by key, {ok, reports, failures}."""
+    def load(self, key: str) -> dict | None: ...
+    def save(self, key: str, result: dict) -> None: ...
+
+
 class Baselines:
     """Baseline test results by (repo, base commit, commands). Parallel runs on the same base
     branch share one, instead of each running the whole suite on the untouched code. Only the
-    results are kept, never the code, and only the MAX_BASELINES most recently used."""
+    results are kept, never the code, and only the MAX_BASELINES most recently used; with a store
+    (`use`), also across restarts, without their output."""
 
     def __init__(self, limit: int = MAX_BASELINES):
         self._runs: OrderedDict[tuple, TestRun] = OrderedDict()
         self._locks: dict[tuple, threading.Lock] = {}
         self._guard = threading.Lock()
         self._limit = limit
+        self._store: BaselineStore | None = None
+
+    def use(self, store: BaselineStore | None) -> None:
+        self._store = store
+
+    @staticmethod
+    def _key(key: tuple) -> str:
+        return hashlib.sha256(json.dumps(key).encode()).hexdigest()
+
+    def _stored(self, key: tuple) -> TestRun | None:
+        try:
+            found = self._store.load(self._key(key)) if self._store else None
+        except Exception:  # only time is lost: the baseline is measured again
+            log.warning("could not read a stored baseline", exc_info=True)
+            return None
+        return TestRun(bool(found["ok"]), "", set(found["reports"]), set(found["failures"])) if found else None
+
+    def _keep(self, key: tuple, run: TestRun) -> None:
+        try:
+            if self._store:
+                self._store.save(self._key(key), {"ok": run.ok, "reports": sorted(run.reports),
+                                                  "failures": sorted(run.failures)})
+        except Exception:
+            log.warning("could not store a baseline", exc_info=True)
 
     def get(self, c: Checkout, scratch: Path, cfg: Config) -> TestRun:
         commit = c.base_commit
@@ -165,11 +211,13 @@ class Baselines:
                 run = self._runs.get(key)
                 if run:
                     self._runs.move_to_end(key)
+            run = run or self._stored(key)
             if run:
                 log.info("%s: %s baseline on %s (%s) already measured; reusing it",
                          c.label, c.repo.name, c.base, commit[:10])
-                return run
-            run = measure_baseline(c, commit, scratch, cfg)
+            else:
+                run = measure_baseline(c, commit, scratch, cfg)
+                self._keep(key, run)
             with self._guard:
                 self._runs[key] = run
                 while len(self._runs) > self._limit:
@@ -178,9 +226,11 @@ class Baselines:
             return run
 
     def clear(self) -> None:
+        """Forget every result, and the store."""
         with self._guard:
             self._runs.clear()
             self._locks.clear()
+            self._store = None
 
 
 BASELINES = Baselines()
@@ -235,6 +285,51 @@ def _check(c: Checkout, scratch: Path, cfg: Config) -> tuple[bool, str]:
     if new:
         problems.append(f"Tests that pass on {c.base} but fail now:\n" + "\n".join(new[:50]))
     return False, "\n".join(problems) + "\n" + run.output
+
+
+def unshippable(c: Checkout, scratch: Path) -> str | None:
+    """Why the change can't be pushed whatever its tests say, or None: it edits CI configuration
+    (CI_CONFIG) or adds a credential (CODE_SECRET_RE). Only what the run changed counts: what differs
+    both from the commit the clone is on and from the base it is tested against, so what a merge
+    brings in from the base is not the change's."""
+    scratch.mkdir(parents=True, exist_ok=True)
+    tree = gitops.snapshot(c.clone, scratch / f"{c.repo.name}.guard-index")
+    starts = {gitops.git(c.clone, "rev-parse", f"{commit}^{{tree}}") for commit in ("HEAD", c.base_commit)}
+    # Names unquoted (-z): git quotes an unusual one ("…\t…"), which a prefix would not match.
+    paths = set.intersection(*({p for p in gitops.git(c.clone, "diff-tree", "-r", "-z", "--name-only", start, tree).split("\0") if p}
+                               for start in starts))
+    if not paths:
+        return None
+    ci = sorted(p for p in paths if p.startswith(CI_CONFIG))
+    added = set.intersection(*(_added_lines(c.clone, start, tree) for start in starts))
+    leaked = sorted({where for where, line in added if CODE_SECRET_RE.search(line)})
+    problems = []
+    if ci:
+        problems.append(f"[{c.repo.name}] The change edits CI configuration ({', '.join(ci[:10])}), which CI runs with "
+                        "the repository's secrets: that is not changed here. Undo those edits.")
+    if leaked:
+        problems.append(f"[{c.repo.name}] The change adds what looks like a credential (a token or a private key) in "
+                        f"{', '.join(leaked[:10])}. Remove it: real credentials never go in the code.")
+    if problems:
+        log.warning("%s: %s can't be pushed: %s", c.label, c.repo.name, " ".join(problems))
+    return "\n".join(problems) or None
+
+
+def _added_lines(clone: gitops.Clone, tree_a: str, tree_b: str) -> set[tuple[str, str]]:
+    """(file, line) for each line added from tree_a to tree_b. Every added line is found, however the
+    file is named: the name, from the diff's header, only says where."""
+    added, where, in_hunk = set(), "?", False
+    diff = gitops.git(clone, "diff-tree", "-r", "-p", "--no-color", "--no-ext-diff", "--no-textconv", tree_a, tree_b)
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            where, in_hunk = "?", False
+        elif not in_hunk and line.startswith("+++ "):
+            where = line[6:] if line.startswith("+++ b/") else line[4:]
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
+            added.add((where, line[1:]))
+    return added
 
 
 def changed_paths(c: Checkout, scratch: Path) -> set[str]:

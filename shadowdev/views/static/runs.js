@@ -107,13 +107,22 @@ ShadowDev.mount(() => {
     load(new URL(link.href).search.slice(1), true);
   });
 
-  const changed = () => document.dispatchEvent(new Event("shadowdev:runs"));
+  // A refresh (not a search): one at a time, and changes heard meanwhile load it once more afterwards,
+  // so a busy run's many changes don't send a request for each.
+  let refreshing = false, again = false;
+  const refresh = async () => {
+    if (refreshing) { again = true; return; }
+    refreshing = true;
+    try { await load(wanted, unsettled); } finally { refreshing = false; }
+    document.dispatchEvent(new Event("shadowdev:runs"));
+    if (again) { again = false; refresh(); }
+  };
 
   // Live updates: the server says when a run changed. Refused (too many open) or unsupported, the page
   // asks itself; while they work, it still asks once a minute, in case one was missed.
   let live = window.EventSource ? new EventSource("/runs/events") : null;
   if (live) {
-    live.addEventListener("runs", () => { load(wanted, unsettled); changed(); });
+    live.addEventListener("runs", refresh);
     live.addEventListener("error", () => { if (live && live.readyState === EventSource.CLOSED) live = null; });
   }
   let tick = 0;
@@ -123,8 +132,7 @@ ShadowDev.mount(() => {
     if (live && live.readyState === EventSource.OPEN) {
       if (tick % 12) return;
     } else if (tick % 6 && !results.querySelector(".badge.queued, .badge.running, .badge.stopping")) return;
-    load(wanted, unsettled);
-    changed();
+    refresh();
   }, 5000);
 
   return () => {  // the page is replaced (static/app.js)

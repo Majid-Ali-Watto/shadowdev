@@ -17,6 +17,7 @@ from shadowdev.models.limits import Limits
 from shadowdev.models.project import Project
 from shadowdev.models.settings import Settings
 from shadowdev.services import review_requests, reviews
+from shadowdev.views.overview import overview_panel
 from tests.helpers import OFFICE, add_developer, join, make_cfg, repo
 
 ME, SARA = "acc-majid", "acc-sara"
@@ -203,6 +204,33 @@ class WatcherTest(unittest.TestCase):
             conn.commit()
         self.poll()
         self.assertEqual(self.reviews.tracked_prs(), [])
+        self.assertEqual([(r["name"], r["prs"], r["merged"]) for r in self.reviews.outcomes(self.me, 0, "project")],
+                         [("marketplace", 1, 1)])  # how it ended is kept
+
+    def test_how_closed_prs_went_is_kept_by_project_and_model(self):
+        track = lambda number, model: self.reviews.track_pr(self.me, self.market.id, "fe", "acme/fe", number,
+                                                            f"MAR-{number}", None, model)
+        track(1, "haiku (high) → sonnet (high)")  # the model that made the change counts: the last
+        track(2, "haiku (high)")
+        track(3, "")
+        ids = {row["number"]: row["id"] for row in self.reviews.tracked_prs()}
+        self.reviews.pr_handled(ids[2], "2026-01-01T00:00:00Z")  # reworked after a review
+        self.reviews.close_pr(ids[1], True, "marketplace", NOW)
+        self.reviews.close_pr(ids[2], True, "marketplace", NOW)
+        self.reviews.close_pr(ids[3], False, "marketplace", NOW)
+        self.assertEqual(self.reviews.tracked_prs(), [])
+        self.assertEqual([tuple(r)[:5] for r in self.reviews.outcomes(self.me, NOW - 1, "project")],
+                         [("marketplace", 3, 2, 1, 1)])  # name, closed, merged, merged as opened, review fixes
+        self.assertEqual({r["name"]: (r["prs"], r["merged"]) for r in self.reviews.outcomes(self.me, NOW - 1, "model")},
+                         {"sonnet (high)": (1, 1), "haiku (high)": (1, 1), "": (1, 0)})
+        page = overview_panel(self.app.users.get(self.me), self.app.overview.of(self.app.users.get(self.me), NOW))
+        self.assertIn("How PRs did", page)
+        self.assertIn("<td>sonnet (high)</td>", page)
+        self.assertIn('<td class="num">67%</td><td class="num">33%</td>', page)
+        # Kept a year.
+        track(4, "")
+        self.reviews.close_pr(self.reviews.tracked_prs()[0]["id"], True, "marketplace", NOW + 400 * 86400)
+        self.assertEqual([r["prs"] for r in self.reviews.outcomes(self.me, 0, "project")], [1])
 
     def test_failing_ci_on_a_tracked_pr_starts_a_fix_once_per_commit_after_review_comments(self):
         self.reviews.track_pr(self.me, self.market.id, "fe", "acme/fe", 7, "MAR-1", None)

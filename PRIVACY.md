@@ -24,6 +24,8 @@ and `worktrees/` are created with permissions `700`, the database and log files 
 | Slack account (optional) | Slack member ID and workspace name | |
 | Slack access | the developer's Slack user token | encrypted |
 | Pull requests in review | repo, PR number, branch, and the Slack channel and message where review was asked | |
+| How PRs ended (one year) | for each PR a run opened that has closed: project name, the Claude model that made the change, merged or not, how many review, CI and conflict fixes it took, when it opened and closed | shown only to its developer |
+| Baseline test results (the latest 64, at most 30 days) | for a repo's untouched base commit: whether its tests passed, the report file names, the IDs of the tests that failed | never the code nor the tests' output |
 | Projects | name, Jira site and project keys, repos (`owner/name`), descriptions, setup and test commands, Jira statuses, the Slack review channel's ID and reviewers' Slack member IDs | |
 | Webhook secrets | one per project | encrypted |
 | Project memberships | which accounts each project runs with, mode, base branches, when Jira was last polled | |

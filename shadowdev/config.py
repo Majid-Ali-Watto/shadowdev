@@ -2,7 +2,7 @@ import logging
 import os
 import re
 import shutil
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .clients.mail import Smtp
@@ -82,10 +82,10 @@ class Config:
     # one; ("*",) allows any site, so anyone with an Atlassian account can use the server.
     jira_sites: tuple[str, ...]
     atlassian_client_id: str  # the ShadowDev OAuth app (developer.atlassian.com)
-    atlassian_client_secret: str
+    atlassian_client_secret: str = field(repr=False)
     public_url: str  # where developers open ShadowDev; the OAuth callback is registered under it
-    webhook_secret: str | None  # optional: the shared secret of the /webhook endpoint (projects have their own)
-    secret_key: str  # Fernet key that encrypts developers' tokens in the database
+    webhook_secret: str | None = field(repr=False)  # optional: the shared secret of the /webhook endpoint (projects have their own)
+    secret_key: str = field(repr=False)  # Fernet key that encrypts developers' tokens in the database
     host: str
     port: int
     # A run's limits: the developer's own (models.limits), set for each run by RunQueue.

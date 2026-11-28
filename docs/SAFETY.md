@@ -25,7 +25,11 @@ test commands (code Claude wrote) and Claude. It is an allowlist:
   the package caches (writable) listed in `SANDBOX_HOME_CACHES`: no keys, browser profiles or other
   repos. The caches are **per project** (see Caches below)
 - of ShadowDev, only the run's own folders are visible: not `.env`, not the token database, not
-  other runs' code. A clone's git dir is read-only, at its own path and at the clone's `.git` (for
+  other runs' code. A setup or test command can write only the folder it runs in (its clone, or a
+  baseline or regression worktree) and its test report folder, each a mount it can't swap for a
+  link; the run's other clones and its scratch folder, where ShadowDev writes its own files, are
+  read-only to it. So one repo's commands can't plant a change in another repo of the run, nor a
+  link where ShadowDev writes. A clone's git dir is read-only, at its own path and at the clone's `.git` (for
   tools that use git). ShadowDev never reads a `.git` inside a work tree, so one planted there
   counts for nothing (see Git below)
 - the environment is an allowlist (`PATH`, `LANG`, `NVM_*`, …): no secrets
@@ -37,7 +41,19 @@ test commands (code Claude wrote) and Claude. It is an allowlist:
   server says so once at startup and commands run without those caps; `prlimit --nproc` is not used,
   since it counts per user and would count the server's own threads
 - the network stays open (npm, uv, Redis on localhost). With nothing else visible, a run can only
-  send out the code of repos its developer can read anyway
+  send out the code of repos its developer can read anyway. Open means the network of whatever
+  runs the server: run directly on a desktop, commands can reach its `localhost` services and its
+  session's abstract sockets (the X server, D-Bus), which `/run` being empty does not hide. So on a
+  desktop it runs in Docker (INSTALL.md, step 1), where they have the container's network; a server
+  run directly should have nothing on `localhost` a run must not reach
+
+**What is pushed** passes one more check, in every flow that pushes (a run, review fixes, CI
+fixes, merges), whatever the tests say: a change that edits CI configuration (`.github/workflows/`,
+`.github/actions/`) or adds what looks like a credential (a GitHub, Slack, Atlassian, AWS, Google,
+Stripe or Claude token, a private key) is sent back to Claude to undo, and never pushed if it stays.
+CI runs its configuration with the repository's secrets, so a workflow written from an issue, a
+review comment or CI output could hand them to whoever wrote that; changing CI is left to the
+developer. Only what the run changed counts, not what a merge brings in from the base.
 
 **Caches** are shared by a project's runs, never between projects: a command of one project's run
 can't write a package cache that another project's commands then execute. They live on the server

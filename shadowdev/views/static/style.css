@@ -450,6 +450,11 @@ table.mini tr:first-child td { border-top:0; }
 table.mini td:last-child { text-align:right; padding-right:0; }
 a.mono, .mono { font-family:var(--mono); font-size:12.5px; }
 table.mini small { display:block; color:var(--muted); font-size:12.5px; }
+/* How PRs did (views/overview._outcomes): a table per grouping, scrolled sideways on a narrow screen */
+.outcomes { overflow-x:auto; }
+.outcomes table.mini { min-width:520px; margin-bottom:12px; }
+table.mini th { padding:0 6px 6px 0; text-align:left; font-size:12.5px; font-weight:600; color:var(--muted); white-space:nowrap; }
+table.mini .num { text-align:right; font-variant-numeric:tabular-nums; }
 
 /* The dialog that asks before a form is sent (static/app.js) */
 dialog.confirm { width:min(440px, calc(100vw - 32px)); padding:22px 24px; border:1px solid var(--line); border-radius:var(--radius);

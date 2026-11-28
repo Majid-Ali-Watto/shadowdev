@@ -61,6 +61,11 @@ class OutboxTest(unittest.TestCase):
         self.assertEqual(self.held.waiting(), [])
         self.assertEqual(self.app.outbox.flush(), 0)  # sent once
 
+    def test_outside_working_hours_nobody_is_loaded(self):
+        with mock.patch.object(self.app.users, "loadable", wraps=self.app.users.loadable) as loadable:
+            self.assertEqual(self.app.outbox.flush(), 0)
+        loadable.assert_not_called()  # their settings alone said so: no account was decrypted
+
     def test_comments_on_tickets_and_prs_wait_and_are_made_in_order(self):
         jira, github, held = mock.Mock(), mock.Mock(), []
         hold = lambda service, call, args: held.append((service, call, args))

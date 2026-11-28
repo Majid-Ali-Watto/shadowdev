@@ -73,6 +73,17 @@ class SubscriptionRepository:
         the defaults when they left the project."""
         return Settings.from_json(self._read(user_id, project_id, "settings"))
 
+    def joined(self, user_id: int, project_id: int) -> Settings | None:
+        """`settings`, or None when the developer is not in the project (any more)."""
+        stored = self._read(user_id, project_id, "settings")
+        return None if stored is None else Settings.from_json(stored)
+
+    def polled(self, user_id: int) -> dict[int, float]:
+        """When each of the developer's projects was last polled (0: never), by project ID."""
+        with closing(self.db.connect()) as conn:
+            return {row[0]: row[1] or 0.0 for row in conn.execute(
+                "SELECT project_id, polled_at FROM subscriptions WHERE user_id = ?", (user_id,))}
+
     def save_tests_sent(self, user_id: int, project_id: int, sent: dict) -> None:
         self._write(user_id, project_id, tests_sent=json.dumps(sent))
 

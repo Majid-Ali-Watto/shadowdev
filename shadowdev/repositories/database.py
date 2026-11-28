@@ -18,7 +18,7 @@ COPY_DAYS = 7  # how long copies of the database are kept: backups, and the one 
 # Every column encrypted with the key: (table, column).
 ENCRYPTED = (("jira_accounts", "access_token"), ("jira_accounts", "refresh_token"), ("github_accounts", "token"),
              ("claude_accounts", "token"), ("slack_accounts", "token"), ("projects", "webhook_secret"))
-VERSION = 20  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
+VERSION = 21  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (
@@ -165,6 +165,7 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_user ON runs (user_id, id);
 CREATE INDEX IF NOT EXISTS runs_status ON runs (status);
+CREATE INDEX IF NOT EXISTS runs_issue ON runs (user_id, issue_key, id);
 CREATE TABLE IF NOT EXISTS run_logs (  -- what the server logged while a run worked, shown to its developer
     run_id INTEGER PRIMARY KEY REFERENCES runs ON DELETE CASCADE,
     log    TEXT NOT NULL
@@ -196,8 +197,25 @@ CREATE TABLE IF NOT EXISTS pull_requests (  -- PRs ShadowDev opened, watched for
     conflict_key  TEXT NOT NULL DEFAULT '',  -- "head commit:base commit" of the newest conflict acted on
     conflict_rounds INTEGER NOT NULL DEFAULT 0,
     review        TEXT NOT NULL DEFAULT '',  -- how its review stands, as last read: models.overview.PR_STATES
+    model         TEXT NOT NULL DEFAULT '',  -- the Claude model its run finished with, e.g. "sonnet (high)"
+    opened        REAL NOT NULL DEFAULT 0,
     UNIQUE (github, number)
 );
+CREATE INDEX IF NOT EXISTS pull_requests_user ON pull_requests (user_id, id);
+CREATE TABLE IF NOT EXISTS pr_outcomes (  -- how each PR ShadowDev opened ended: the developer's Overview
+    id              INTEGER PRIMARY KEY,
+    user_id         INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    project_id      INTEGER REFERENCES projects ON DELETE SET NULL,
+    project         TEXT NOT NULL,  -- its name, kept for the history
+    model           TEXT NOT NULL DEFAULT '',
+    merged          INTEGER NOT NULL,  -- 1 merged, 0 closed without
+    rounds          INTEGER NOT NULL DEFAULT 0,  -- review comment rounds it was fixed in
+    ci_rounds       INTEGER NOT NULL DEFAULT 0,
+    conflict_rounds INTEGER NOT NULL DEFAULT 0,
+    opened          REAL NOT NULL DEFAULT 0,
+    closed          REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pr_outcomes_user ON pr_outcomes (user_id, closed);
 CREATE TABLE IF NOT EXISTS reviews (  -- PRs a developer was asked in Slack to review
     id         INTEGER PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -212,6 +230,7 @@ CREATE TABLE IF NOT EXISTS reviews (  -- PRs a developer was asked in Slack to r
     created    REAL NOT NULL,
     UNIQUE (user_id, github, number)
 );
+CREATE INDEX IF NOT EXISTS reviews_state ON reviews (state);
 CREATE TABLE IF NOT EXISTS held (  -- what waits for its developer's working hours in the project (services/outbox.py)
     id         INTEGER PRIMARY KEY,
     user_id    INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -223,6 +242,12 @@ CREATE TABLE IF NOT EXISTS held (  -- what waits for its developer's working hou
     batch      INTEGER,  -- runs started together: one review request for all their PRs
     data       TEXT NOT NULL,  -- JSON
     at         REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS held_user ON held (user_id, id);
+CREATE TABLE IF NOT EXISTS baselines (  -- test results on an untouched base commit (automation/verify.Baselines): never code or output
+    key    TEXT PRIMARY KEY,  -- hash of the repo, the commit and the setup and test commands
+    result TEXT NOT NULL,     -- JSON {ok, reports, failures}
+    used   REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS webhook_events (
     id TEXT PRIMARY KEY,  -- hash of the signed event: each is accepted once, also across restarts
@@ -262,6 +287,7 @@ ADDED_COLUMNS = (
     ("projects", "task_types", """TEXT NOT NULL DEFAULT '["Task", "Story", "Sub-task", "Subtask"]'"""),
     ("runs", "urgency", "INTEGER NOT NULL DEFAULT 2"),  # 19
     ("pull_requests", "review", "TEXT NOT NULL DEFAULT ''"),  # 20
+    ("pull_requests", "model", "TEXT NOT NULL DEFAULT ''"), ("pull_requests", "opened", "REAL NOT NULL DEFAULT 0"),  # 21
 )
 # What schema 18 used when nothing was stored, written down by the upgrade to 19 (whose defaults
 # fit any team): the status rules of a project that never set them, and the statuses that start by

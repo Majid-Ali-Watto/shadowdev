@@ -2,8 +2,10 @@
 import threading
 from dataclasses import dataclass, field
 
+from .automation import verify
 from .clients.atlassian import AtlassianOAuth
 from .config import ANY_SITE, LEGACY_PROJECTS_DIR, Config
+from .repositories.baselines import BaselineRepository
 from .repositories.database import Database
 from .repositories.held import HeldRepository
 from .repositories.projects import ProjectRepository
@@ -61,6 +63,7 @@ def build_app(cfg: Config, oauth: AtlassianOAuth | None = None, queue: RunQueue 
     users, projects, sessions, runs = UserRepository(db), ProjectRepository(db), SessionRepository(db), RunRepository(db)
     oauth = oauth or AtlassianOAuth(cfg.atlassian_client_id, cfg.atlassian_client_secret, cfg.oauth_redirect_uri)
     reviews, held = ReviewRepository(db), HeldRepository(db)
+    verify.BASELINES.use(BaselineRepository(db))  # baselines measured before a restart are not measured again
     queue = queue or RunQueue(cfg, users, projects, runs, oauth, reviews, held=held)
     accounts = AccountService(cfg, users, oauth, queue)
     return App(

@@ -60,6 +60,9 @@ class Poller:
         for user_id, (paused, limits) in self.users.timings().items():
             if paused or not limits.jira_polling:
                 continue
+            polled = self.users.subscriptions.polled(user_id).values()
+            if not any(not at or now - at >= limits.jira_poll_minutes * 60 for at in polled):
+                continue  # none of their projects is due: they are not even loaded
             user = self.users.loadable(user_id)
             if not user:
                 continue

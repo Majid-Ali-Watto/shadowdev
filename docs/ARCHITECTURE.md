@@ -26,7 +26,8 @@ ShadowDev/
 │   │   ├── sessions.py    web sessions (hashed)
 │   │   ├── runs.py        run history shown on the page (with each run's log and cost), accepted webhook events
 │   │   ├── held.py        PRs, Slack replies and Jira/GitHub comments waiting for their developer's working hours
-│   │   └── reviews.py     PRs in review: the ones ShadowDev opened, and the ones asked for in Slack
+│   │   ├── reviews.py     PRs in review: the ones ShadowDev opened (and how they ended), and the ones asked for in Slack
+│   │   └── baselines.py   baseline test results kept across restarts (automation/verify.Baselines)
 │   ├── services/          business logic; raise UserError for problems shown to the developer
 │   │   ├── accounts.py    sign-in, connect/remove Jira, GitHub and Claude accounts, pause, delete
 │   │   ├── projects.py    add/edit/delete projects, join/leave them

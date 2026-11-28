@@ -70,6 +70,12 @@ sidebar on the left; on a phone, in a row along the top):
   approved; *fixing* or *queued* while a run works on it
 - **Waiting for your working hours**: per project, the PRs, comments and Slack replies held, and
   when your hours begin
+- **How PRs did, last 90 days**: of the PRs your runs opened that have closed, per project and per
+  Claude model (the one that made the change): how many were merged, how many merged *as opened*
+  (no review, CI or conflict fixes after they opened), and how many fixes of each kind they took.
+  It tells you where it pays off, and where a stronger model or a switch turned off would do better.
+  A PR is counted once ShadowDev sees it closed, which it checks while it watches PRs (one of the
+  switches under Automation for fixing review comments, CI or conflicts, or reminders, is on)
 
 It updates itself along with Recent runs.
 

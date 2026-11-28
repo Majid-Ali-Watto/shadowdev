@@ -29,6 +29,29 @@ class CachesTest(unittest.TestCase):
         self.assertNotIn("poisoned", output)  # the other project's commands never see it
         self.assertFalse((self.cfg.cache_root / "2" / ".npm" / "marker").exists())
 
+    def test_a_command_writes_only_its_own_folders_and_reads_the_rest_of_the_run(self):
+        workspace = self.cfg.worktree_root / "1-PROJ-1"
+        (workspace / "web").mkdir()
+        (workspace / "web" / "x.js").write_text("clean\n")
+        scratch = self.cfg.worktree_root / "1-PROJ-1.shadowdev"
+        (scratch / "reports" / "app").mkdir(parents=True)
+        (scratch / "app.index").write_text("index\n")
+        (scratch / "baseline" / "app").mkdir(parents=True)
+        command = ("echo mine > mine.txt && echo r > ../../1-PROJ-1.shadowdev/reports/app/r.xml && cat ../web/x.js; "
+                   "echo planted > ../web/x.js; ln -sf /etc/passwd ../../1-PROJ-1.shadowdev/app.index; "
+                   "ln -s /tmp ../../1-PROJ-1.shadowdev/reports/elsewhere; true")
+        ok, output = verify.run_command(workspace / "app", command, self.cfg, "test command", writable=[scratch / "reports" / "app"])
+        self.assertIn("clean", output)  # the other clone is readable, not writable
+        self.assertEqual((workspace / "web" / "x.js").read_text(), "clean\n")
+        self.assertTrue((workspace / "app" / "mine.txt").exists())
+        self.assertTrue((scratch / "reports" / "app" / "r.xml").exists())  # its report folder is writable
+        self.assertFalse((scratch / "app.index").is_symlink())  # where ShadowDev writes, nothing is planted
+        self.assertFalse((scratch / "reports" / "elsewhere").exists())
+        # A baseline worktree's command writes in it, and not beside it.
+        verify.run_command(scratch / "baseline" / "app", "echo b > b.txt; echo x > ../x.txt; true", self.cfg, "baseline")
+        self.assertTrue((scratch / "baseline" / "app" / "b.txt").exists())
+        self.assertFalse((scratch / "baseline" / "x.txt").exists())
+
     def test_a_run_folder_name_gives_its_projects_key(self):
         self.assertEqual(sandbox.cache_key(Path("/w/12-MAR-1")), "12")
         self.assertIsNone(sandbox.cache_key(Path("/w/MAR-1")))  # not a run of a project

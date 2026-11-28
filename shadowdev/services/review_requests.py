@@ -29,8 +29,10 @@ def asks_for_review(text: str) -> bool:
 
 
 def asks_again(text: str) -> bool:
-    """Whether a reply in a thread asks for the review again ("re-review please")."""
-    return bool(AGAIN_RE.search(text[:MAX_ASK_CHARS]))
+    """Whether a reply in a thread asks for the review again ("re-review please"), and doesn't say
+    not to ("no need to re-review")."""
+    text = text[:MAX_ASK_CHARS]
+    return bool(AGAIN_RE.search(text)) and not NOT_ASKED_RE.search(text)
 
 
 def mention_groups(text: str) -> list[tuple[set[str], list[tuple[str, int]]]]:

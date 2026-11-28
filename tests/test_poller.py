@@ -70,6 +70,15 @@ class PollerTest(unittest.TestCase):
         self.app.poller.poll(now + 30 * 60)
         self.assertIn('updated >= "-32m"', self.jqls[0][1])
 
+    def test_developers_with_nothing_due_are_not_loaded(self):
+        now = time.time()
+        self.app.poller.poll(now)
+        with mock.patch.object(self.app.users, "loadable", wraps=self.app.users.loadable) as loadable:
+            self.app.poller.poll(now + 60)  # polled a minute ago, every 15 minutes
+            loadable.assert_not_called()
+            self.app.poller.poll(now + 16 * 60)
+        self.assertEqual(sorted(c.args[0] for c in loadable.call_args_list), sorted([self.me, self.sara]))
+
     def test_only_issues_meeting_the_start_conditions_start(self):
         self.found[ME] = [issue("MAR-1"), issue("MAR-2", status="In Progress"), issue("MAR-3", sprint=None),
                           issue("MAR-4", sprint=[{**ACTIVE[0], "state": "future"}]), issue("MAR-5", status="Backlog")]

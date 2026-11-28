@@ -20,7 +20,7 @@ from .agent import EDIT_TOOLS, MODELS, ClaudeSession, forget_claude_sessions
 from .cancel import CancelToken
 from .prompts import CHANGE_SCHEMA, ask_usable, retry_prompt, summary_check
 from .timing import Timings
-from .verify import Checkout, changed, check
+from .verify import Checkout, changed, check, unshippable
 
 log = logging.getLogger("shadowdev")
 
@@ -122,7 +122,7 @@ def heal(claude: ClaudeSession, checkouts: list[Checkout], scratch: Path, cfg: C
     """Test every repo Claude changed, and feed new failures back to it (self-heal), up to
     cfg.max_fix_attempts test runs. `redo`: what to ask the next stronger model when nothing was
     changed. Returns (the changed checkouts: none when nothing was changed; Claude's last summary;
-    the failures left: none when the tests pass)."""
+    the failures left: none when the tests pass and the change may ship, verify.unshippable)."""
     for attempt in range(1, cfg.max_fix_attempts + 1):
         to_ship = changed(checkouts)
         while not to_ship and redo and stronger():
@@ -140,6 +140,9 @@ def heal(claude: ClaudeSession, checkouts: list[Checkout], scratch: Path, cfg: C
                      "passed" if passed else "failed", attempt, cfg.max_fix_attempts)
             if not passed:
                 failures.append(output)
+            problem = unshippable(c, scratch)  # passing or not: CI configuration and credentials never ship
+            if problem:
+                failures.append(problem)
         cancel.check()
         if not failures or attempt == cfg.max_fix_attempts:
             return to_ship, summary, failures

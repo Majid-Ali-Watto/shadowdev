@@ -11,10 +11,13 @@ from unittest import mock
 
 from cryptography.fernet import Fernet
 
+from shadowdev.automation import verify
 from shadowdev.models.run import PAGE_SIZE, RunFilter
 from shadowdev.models.tokens import Tokens
 from shadowdev.models.user import Subscription
+from shadowdev.repositories import baselines as baselines_repository
 from shadowdev.repositories import runs as runs_repository
+from shadowdev.repositories.baselines import BaselineRepository
 from shadowdev.repositories.database import Database
 from shadowdev.repositories.projects import ProjectRepository, Taken
 from shadowdev.repositories.runs import RunRepository
@@ -54,6 +57,29 @@ class RepositoriesTest(unittest.TestCase):
         self.assertEqual((new.status_rules, new.fix_version_pick), ((), "next"))
         Database(self.path, self.key)  # opening again changes nothing
         self.assertEqual(ProjectRepository(db).get(new.id).status_rules, ())
+
+    def test_baselines_outlive_a_restart_without_their_output(self):
+        store = BaselineRepository(Database(self.path, self.key))
+        before, after = verify.Baselines(), verify.Baselines()  # the server, then the server restarted
+        before.use(store)
+        after.use(store)
+        c = mock.Mock(base_commit="abc123", label="MAR-1", base="main")
+        c.repo.configure_mock(github="acme/fe", setup=None, test="npm test", name="fe")
+        measured = verify.TestRun(False, "  File calc.py, line 3: return a - b", {"unit.xml"}, {"unit: calc :: test_add"})
+        with mock.patch.object(verify, "measure_baseline", return_value=measured) as measure:
+            before.get(c, Path("/nowhere"), None)
+            again = after.get(c, Path("/nowhere"), None)
+        measure.assert_called_once()
+        self.assertEqual((again.ok, again.reports, again.failures, again.output),
+                         (False, {"unit.xml"}, {"unit: calc :: test_add"}, ""))
+        with closing(sqlite3.connect(self.path)) as conn:
+            stored = conn.execute("SELECT result FROM baselines").fetchone()[0]
+        self.assertNotIn("calc.py, line", stored)  # results only: never output, nor code
+        for n in range(baselines_repository.KEPT + 5):
+            store.save(f"k{n}", {"ok": True, "reports": [], "failures": []})
+        with closing(sqlite3.connect(self.path)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM baselines").fetchone()[0], baselines_repository.KEPT)
+        self.assertIsNone(store.load("k0"))  # the least recently used went
 
     def test_tokens_are_encrypted_at_rest(self):
         self.users.save_github(self.me, "office", "github-secret-token", "majid", "Majid", "m@x")

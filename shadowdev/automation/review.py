@@ -76,8 +76,13 @@ def cut_diff(diff: str) -> str:
 
 
 def waiting_threads(threads: list[dict], login: str) -> list[dict]:
-    """The unresolved threads where a reviewer spoke last: the ones waiting for the PR's author."""
-    return [t for t in threads if not t["resolved"] and t["comments"]
+    """The unresolved threads where a reviewer spoke last: the ones waiting for the PR's author. Each
+    keeps only the comments of reviewers and the author: a passer-by's comment earlier in a thread
+    never reaches Claude as a colleague's."""
+    def heard(c: dict) -> bool:
+        return c["association"] in REVIEWERS or c["author"].lower() == login.lower()
+
+    return [{**t, "comments": [c for c in t["comments"] if heard(c)]} for t in threads if not t["resolved"] and t["comments"]
             and t["comments"][-1]["author"].lower() != login.lower() and t["comments"][-1]["association"] in REVIEWERS]
 
 

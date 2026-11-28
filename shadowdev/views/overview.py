@@ -1,11 +1,12 @@
 """The Overview tab: the developer's dashboard. What needs them, numbers for the last 7 days, the runs
-working now, their Claude usage, their PRs in review, and what waits for their working hours.
+working now, their Claude usage, their PRs in review, what waits for their working hours, and how
+their PRs did once closed.
 static/overview.js keeps it up to date from GET /overview."""
 import json
 import time
 
 from ..automation.limits import when
-from ..models.overview import Overview, pr_state
+from ..models.overview import OUTCOME_DAYS, Overview, pr_state
 from ..models.run import PHASES, phase
 from ..models.user import User
 from .components import esc, plural
@@ -33,7 +34,7 @@ def overview_panel(user: User, overview: Overview, now: float | None = None) -> 
     return (f'<div id="overview" data-needs="{needs_count(user, overview)}">'
             f'{_needs(user, overview, now)}{_tiles(overview)}'
             f'<div class="cols">{_running(overview)}{_claude(overview)}</div>'
-            f'<div class="cols">{_prs(overview)}{_held(overview)}</div></div>')
+            f'<div class="cols">{_prs(overview)}{_held(overview)}</div>{_outcomes(overview)}</div>')
 
 
 def _clip(text: str) -> str:
@@ -183,3 +184,35 @@ def _held(o: Overview) -> str:
     body = "".join(groups) or ('<p class="muted">Nothing is waiting. Outside your working hours, PRs and comments '
                                'others would see wait here.</p>')
     return f'<section class="card"><div class="card-head"><h3>Waiting for your working hours</h3></div>{body}</section>'
+
+
+def _percent(part: int, whole: int) -> str:
+    return f"{round(100 * part / whole)}%" if whole else "–"
+
+
+def _outcome_rows(rows, empty_name: str) -> str:
+    out = []
+    for r in rows:
+        prs, merged = r["prs"], r["merged"] or 0
+        out.append(f'<tr><td>{esc(r["name"] or empty_name)}</td><td class="num">{prs}</td>'
+                   f'<td class="num">{_percent(merged, prs)}</td><td class="num">{_percent(r["untouched"] or 0, prs)}</td>'
+                   f'<td class="num">{r["rounds"] or 0}</td><td class="num">{r["ci_rounds"] or 0}</td>'
+                   f'<td class="num">{r["conflict_rounds"] or 0}</td></tr>')
+    return "".join(out)
+
+
+def _outcomes(o: Overview) -> str:
+    """How the PRs its runs opened ended: merged at all, merged as opened (nothing fixed after it opened),
+    and the rounds of fixes it took. By project and by the model that made the change."""
+    head = ('<thead><tr><th scope="col">{}</th><th scope="col" class="num">PRs closed</th><th scope="col" class="num">Merged</th>'
+            '<th scope="col" class="num">Merged as opened</th><th scope="col" class="num">Review fixes</th>'
+            '<th scope="col" class="num">CI fixes</th><th scope="col" class="num">Conflicts</th></tr></thead>')
+    if o.by_project:
+        body = (f'<div class="outcomes">'
+                f'<table class="mini">{head.format("Project")}<tbody>{_outcome_rows(o.by_project, "(removed)")}</tbody></table>'
+                f'<table class="mini">{head.format("Model")}<tbody>{_outcome_rows(o.by_model, "not known")}</tbody></table>'
+                '</div><p class="hint">Merged as opened: merged with no review, CI or conflict fixes after it opened.</p>')
+    else:
+        body = '<p class="muted">No PR of yours has closed yet. How each one ended shows here once it is merged or closed.</p>'
+    return (f'<section class="card" aria-label="How PRs did"><div class="card-head"><h3>How PRs did, '
+            f'last {OUTCOME_DAYS} days</h3></div>{body}</section>')

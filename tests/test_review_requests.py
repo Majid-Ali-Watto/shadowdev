@@ -25,6 +25,12 @@ class AsksTest(unittest.TestCase):
         self.assertEqual(review_requests.asked_in_reply(f"<@{ME}> can you review these? no need", parent, ME), [])
         self.assertEqual(review_requests.asked_in_reply(f"<@{ME}> can you review {PR}", parent, ME), [])  # it links one itself
 
+    def test_a_reply_asks_again_only_when_it_doesnt_say_not_to(self):
+        for text in ("re-review please", "can you review it again?"):
+            self.assertTrue(review_requests.asks_again(text), text)
+        for text in ("no need to re-review, it is fine", "don't re-review yet", "thanks for the review"):
+            self.assertFalse(review_requests.asks_again(text), text)
+
     def test_a_long_message_is_matched_in_well_under_half_a_second(self):
         adversarial = [
             "can you " + "word " * 13000,  # no sentence end, many gaps

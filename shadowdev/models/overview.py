@@ -4,6 +4,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 WEEK = 7 * 24 * 3600  # the "last 7 days" of the tiles, and how far back "needs you" looks
+OUTCOME_DAYS = 90  # how far back "How PRs did" looks
 
 # How a PR the developer opened stands (pull_requests.review, automation/review.review_state):
 # what is said of it, and whether it needs someone ("warn"), is done ("ok"), or waits ("off").
@@ -53,6 +54,9 @@ class Overview:
     prs: list[sqlite3.Row] = field(default_factory=list)  # ReviewRepository.prs_of
     claude: list[ClaudeUsage] = field(default_factory=list)
     held: list[Held] = field(default_factory=list)
+    # How PRs closed in the last OUTCOME_DAYS went, by project and by model (ReviewRepository.outcomes).
+    by_project: list[sqlite3.Row] = field(default_factory=list)
+    by_model: list[sqlite3.Row] = field(default_factory=list)
 
     def count(self, *statuses: str) -> int:
         return sum(self.totals.get(s, (0, 0, 0))[0] for s in statuses)

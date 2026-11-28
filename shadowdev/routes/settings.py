@@ -17,6 +17,7 @@ from .request import COOKIE, FormPost, Request, Route, form_action, id_text, par
 
 STREAM_SECONDS = 300  # a live update stream ends after this, and the browser opens another
 CHECK_SECONDS = 1  # how often a stream looks for changes
+EVENT_SECONDS = 2  # it says so at most this often: a busy run changes many times a second
 BEAT_SECONDS = 15  # with no change for this long, it sends a comment
 MAX_STREAMS = 16  # of all developers at once
 MAX_LIVE_RUNS = 50  # runs one Live logs request may say it has seen; more are ignored
@@ -102,12 +103,13 @@ def run_events(req: Request) -> None:
         req.events()
         req.write(b"retry: 5000\n\n")
         seen, said = req.app.runs.version(user_id), time.monotonic()
-        ends = said + STREAM_SECONDS
+        told, ends = 0.0, said + STREAM_SECONDS
         while (not req.gone(CHECK_SECONDS) and not req.app.stopping.is_set() and time.monotonic() < ends
                and req.app.sessions.get(token)):
             now = req.app.runs.version(user_id)
-            if now != seen:
+            if now != seen and time.monotonic() - told >= EVENT_SECONDS:
                 seen, said = now, time.monotonic()
+                told = said
                 req.write(b"event: runs\ndata: changed\n\n")
             elif time.monotonic() - said >= BEAT_SECONDS:  # finds a browser that has gone, and keeps proxies from closing it
                 said = time.monotonic()

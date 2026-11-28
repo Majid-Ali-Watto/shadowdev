@@ -161,8 +161,8 @@ class ReviewWatcher:
             return
         github = GitHub(actor.github.token)
         state, threads = github.review_threads(row["github"], row["number"])
-        if state != "OPEN":
-            return self.reviews.untrack_pr(row["id"])  # merged or closed: nothing more to watch
+        if state != "OPEN":  # merged or closed: how it went is kept, and there is nothing more to watch
+            return self.reviews.close_pr(row["id"], state == "MERGED", project.name)
         verdicts = github.latest_reviews(row["github"], row["number"])
         if remind and not self._reviewed(verdicts, threads, actor.github.login):
             reminding.setdefault((user.id, row["slack_channel"], row["slack_ts"]), []).append((row, repo))
