@@ -5,14 +5,25 @@
                                 [--project NAME] [--as DEVELOPER]
                                    # try the pipeline on a made-up issue; nothing goes to Jira or GitHub
     python -m shadowdev backup     # a copy of the database in data/backups/, safe while the server runs
+    python -m shadowdev audit [--since YYYY-MM-DD] [--format csv|json]
+                                   # who ran what, with which accounts, how it ended and its cost, on standard output
     python -m shadowdev rotate-key # encrypt the stored tokens again with the first key of SHADOWDEV_SECRET_KEY
 """
 import argparse
 import logging
 from pathlib import Path
 
+from .audit import since_of
 from .config import PROJECT_ROOT, Config, read_settings
 from .repositories.database import COPY_DAYS
+
+
+def day(text: str) -> float:
+    """--since: the start of a day, as the audit wants it."""
+    try:
+        return since_of(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a day like 2026-01-31") from None
 
 
 def main() -> None:
@@ -30,6 +41,9 @@ def main() -> None:
     dry.add_argument("--project", help="project name, e.g. marketplace (default: your only one)")
     dry.add_argument("--as", dest="who", help="developer: name, GitHub login or Jira account ID (default: the only one)")
     commands.add_parser("backup", help="copy the database to data/backups/ (safe while the server runs)")
+    audit = commands.add_parser("audit", help="write every developer's kept runs, with their cost, as CSV or JSON")
+    audit.add_argument("--since", type=day, default="", help="only runs updated on or after this day, YYYY-MM-DD (default: all kept)")
+    audit.add_argument("--format", dest="way", choices=["csv", "json"], default="csv", help="default csv")
     commands.add_parser("rotate-key", help="encrypt the stored tokens again with the first key of SHADOWDEV_SECRET_KEY")
     args = parser.parse_args()
 
@@ -51,6 +65,12 @@ def main() -> None:
             count = db.rotate()
             print(f"{count} stored value(s) encrypted with the new key, and the copies of the database deleted.\n"
                   "Now remove the old key from SHADOWDEV_SECRET_KEY in .env, and restart the server.")
+    elif args.command == "audit":
+        from . import audit as audit_log
+        from .app import database
+        from .repositories.runs import RunRepository
+
+        audit_log.write(audit_log.entries(RunRepository(database(cfg)), args.since), args.way)
     elif args.command == "dry-run":
         from .app import database
         from .dryrun import dry_run

@@ -4,8 +4,9 @@ from urllib.parse import urlencode
 from .rest import HTTPError, request_json
 
 API = "https://slack.com/api"
-# What the developer's user token needs: post and react as them, and read the review channel (public or private).
-SCOPES = ("chat:write", "reactions:write", "channels:history", "groups:history")
+# What the developer's user token needs: post and react as them, read the review channel (public or private), and
+# read their own messages to themselves, where they give commands (services/slack_commands.py).
+SCOPES = ("chat:write", "reactions:write", "channels:history", "groups:history", "im:history", "im:write")
 
 
 def escape(text: str) -> str:
@@ -52,6 +53,10 @@ class Slack:
     def whoami(self) -> dict:
         """The token's user: user_id, user (name), team."""
         return self._call("auth.test")
+
+    def own_dm(self, user_id: str) -> str:
+        """The ID of the member's conversation with themselves (their messages to themselves)."""
+        return self._call("conversations.open", {"users": user_id})["channel"]["id"]
 
     def post(self, channel: str, text: str, thread_ts: str | None = None) -> str:
         """Post a message (in a thread: a reply); returns its timestamp, which identifies it."""

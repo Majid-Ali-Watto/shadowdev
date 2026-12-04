@@ -415,7 +415,8 @@ def process_issues(keys: list[str], project: Project, actor: Actor, cfg: Config,
                    on_pr: Callable[..., None] = lambda *pr: None, asked: dict[str, list[str]] | None = None,
                    on_questions: Callable[[dict[str, list[str]]], None] = lambda questions: None,
                    only: tuple[str, ...] = (), announce: Callable[..., None] | None = None,
-                   hold: Callable[[Publication], None] | None = None) -> tuple[str, str]:
+                   hold: Callable[[Publication], None] | None = None, saved: dict | None = None,
+                   on_analysis: Callable[[dict], None] = lambda result: None) -> tuple[str, str]:
     """Work on the issues together, on one branch. `note`: the developer's own instructions for
     this run, given to Claude with the issues; `asked`: the questions an earlier run asked the
     developer, by issue key, which the note answers. `on_questions` is told the questions this run
@@ -425,7 +426,9 @@ def process_issues(keys: list[str], project: Project, actor: Actor, cfg: Config,
     request is posted here (one is posted for all the runs started with this one).
     `hold(publication)`: given, a run outside the developer's working hours pushes its branch and
     hands it what to publish (open_prs) in those hours, instead of opening its PRs now.
-    `on_model` is told which model(s) work on it,
+    `saved`: the analysis an earlier, failed run put on the tickets (`on_analysis` is given it as that run
+    recorded it): it is used, and not put on the tickets again, when it still fits these issues and repos;
+    else Claude analyses afresh. `on_model` is told which model(s) work on it,
     e.g. "haiku (high) → sonnet (high)"; `on_pr` of each PR opened: (repo, its number, the branch, and
     (channel, timestamp) of the Slack message that asked for its review, or None). Returns
     (status, message): status "done", "skipped", "waiting" (questions asked on the ticket),
@@ -439,7 +442,7 @@ def process_issues(keys: list[str], project: Project, actor: Actor, cfg: Config,
     outcome = "failed"
     try:
         outcome, message = _process(keys, project, actor, cfg, jira, github, publish, cancel, timings, note, on_model,
-                                    on_pr, asked or {}, on_questions, only, announce, hold)
+                                    on_pr, asked or {}, on_questions, only, announce, hold, saved, on_analysis)
         return outcome, message
     except Cancelled:
         outcome = "stopped"
@@ -450,7 +453,8 @@ def process_issues(keys: list[str], project: Project, actor: Actor, cfg: Config,
 
 def _process(keys: list[str], project: Project, actor: Actor, cfg: Config, jira: Jira, github: GitHub,
              publish: bool, cancel: CancelToken, timings: Timings, note: str, on_model, on_pr, asked,
-             on_questions, only: tuple[str, ...] = (), announce=None, hold=None) -> tuple[str, str]:
+             on_questions, only: tuple[str, ...] = (), announce=None, hold=None, saved=None,
+             on_analysis=lambda result: None) -> tuple[str, str]:
     with timings.step("Jira and GitHub checks"):
         issues, skipped = select_issues(keys, project, actor, jira)
         for issue in list(issues):
@@ -503,7 +507,7 @@ def _process(keys: list[str], project: Project, actor: Actor, cfg: Config, jira:
         try:
             outcome = _work(issues, skipped, branch, targets, continued, reopened, workspace, scratch, envs,
                             project, actor, cfg, jira, github, publish, cancel, timings, note, on_model, on_pr, pushed,
-                            asked, on_questions, only, announce, hold)
+                            asked, on_questions, only, announce, hold, saved, on_analysis)
             put_back = outcome[0] in ("failed", "waiting", "question")
             return outcome
         except Cancelled:
@@ -564,7 +568,8 @@ def _work(issues: list[Issue], skipped: list[str], branch: str, targets: list[tu
           continued: dict[str, dict | None], reopened: bool, workspace: Path, scratch: Path, envs: list[dict],
           project: Project, actor: Actor, cfg: Config, jira: Jira, github: GitHub, publish: bool, cancel: CancelToken,
           timings: Timings, note: str, on_model, on_pr, pushed: list[str], asked: dict[str, list[str]],
-          on_questions, only: tuple[str, ...] = (), announce=None, hold=None) -> tuple[str, str]:
+          on_questions, only: tuple[str, ...] = (), announce=None, hold=None, saved=None,
+          on_analysis=lambda result: None) -> tuple[str, str]:
     """`targets`: (repo, the base branch its PR goes into). `continued`: the repos whose existing
     branch the run continues (see earlier_work); the others are cut from their base branch."""
     label = branch
@@ -597,13 +602,16 @@ def _work(issues: list[Issue], skipped: list[str], branch: str, targets: list[tu
                and all(rules.questions_asked(i.fields, i.me) < rules.MAX_QUESTION_ROUNDS for i in issues))
     may_ask_developer = settings.ask_developer and not note  # the note of the next run is their answer
     again = reopened_text(branch, sorted(continued)) if reopened else ""
-    with timings.step("Claude analysis"):
-        answered = {i.key: asked[i.key] for i in issues if i.key in asked} if note else {}
-        result = ask_usable(claude, analysis_prompt(issues, checkouts, note, may_ask, again, guides, may_ask_developer,
-                                                    answered, only),
-                            READ_ONLY_TOOLS, analysis_schema(issues, project.repos, may_ask, may_ask_developer),
-                            lambda r: analysis_check(r, [i.key for i in issues], [c.repo.name for c in checkouts]),
-                            "analysis")
+    result = _saved_analysis(saved, issues, checkouts, label)  # a run resumed after its analysis uses it again
+    reused = result is not None
+    if not reused:
+        with timings.step("Claude analysis"):
+            answered = {i.key: asked[i.key] for i in issues if i.key in asked} if note else {}
+            result = ask_usable(claude, analysis_prompt(issues, checkouts, note, may_ask, again, guides, may_ask_developer,
+                                                        answered, only),
+                                READ_ONLY_TOOLS, analysis_schema(issues, project.repos, may_ask, may_ask_developer),
+                                lambda r: analysis_check(r, [i.key for i in issues], [c.repo.name for c in checkouts]),
+                                "analysis")
     plan = _plan(result, issues, may_ask, may_ask_developer)
     beyond = [r for r in plan.repos if only and r not in only]
     if beyond and settings.ask_developer and not any(i.key in asked for i in issues):
@@ -634,8 +642,10 @@ def _work(issues: list[Issue], skipped: list[str], branch: str, targets: list[tu
     if plan.questions:
         return "waiting", (f"waiting for answers: the reporter was asked on {', '.join(plan.questions)} what the work "
                            "needs to know; it runs again once someone answers there")
-    with timings.step("Jira analysis updates"):
-        _record_analysis(jira, issues, plan, project, settings, pr_base, label)
+    if not reused:  # a reused one is on the tickets already
+        with timings.step("Jira analysis updates"):
+            _record_analysis(jira, issues, plan, project, settings, pr_base, label)
+    on_analysis(result)  # kept with the run: if it fails from here on, it can resume from this
 
     # 3. Change, test every changed repo, self-heal.
     log.info("%s: Claude making the change in %s", label, ", ".join(plan.repos))
@@ -701,6 +711,21 @@ def _clone_repos(targets: list[tuple[Repo, str]], continued: dict[str, dict | No
         checkouts.append(Checkout(label, repo, start, commit, clone, cancel=cancel))
         log.info("%s: %s cloned at %s (%s), on branch %s", label, repo.name, start, commit[:10], branch)
     return checkouts
+
+
+def _saved_analysis(saved: dict | None, issues: list[Issue], checkouts: list[Checkout], label: str) -> dict | None:
+    """The analysis an earlier run kept, when it still names these issues and repos and holds no questions
+    (it was kept only once it was on the tickets); None to analyse afresh."""
+    if not saved:
+        return None
+    result, problem = analysis_check(saved, [i.key for i in issues], [c.repo.name for c in checkouts])
+    problem = problem or ("it holds questions" if any(
+        item["questions"] or item["developer_questions"] for item in result["issues"]) else None)
+    if problem:
+        log.warning("%s: the analysis of the earlier run can't be used (%s); analysing again", label, problem)
+        return None
+    log.info("%s: resuming from the analysis of the earlier run: not analysing again", label)
+    return result
 
 
 def _plan(result: dict, issues: list[Issue], may_ask: bool, may_ask_developer: bool) -> Plan:

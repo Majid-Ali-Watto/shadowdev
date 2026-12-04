@@ -6,6 +6,7 @@ from .automation import verify
 from .clients.atlassian import AtlassianOAuth
 from .config import ANY_SITE, LEGACY_PROJECTS_DIR, Config
 from .repositories.baselines import BaselineRepository
+from .repositories.command_log import CommandLog
 from .repositories.database import Database
 from .repositories.held import HeldRepository
 from .repositories.projects import ProjectRepository
@@ -24,6 +25,7 @@ from .services.releases import ReleaseMover
 from .services.reviews import ReviewWatcher
 from .services.run_queue import RunQueue
 from .services.runs import RunService
+from .services.slack_commands import SlackCommands
 from .services.webhook import WebhookService
 
 
@@ -45,6 +47,8 @@ class App:
     releases: ReleaseMover
     reviews: ReviewRepository
     watcher: ReviewWatcher
+    commands: SlackCommands
+    command_log: CommandLog
     notification_tests: NotificationTests
     outbox: Outbox
     overview: OverviewService
@@ -62,15 +66,17 @@ def build_app(cfg: Config, oauth: AtlassianOAuth | None = None, queue: RunQueue 
     db = database(cfg)
     users, projects, sessions, runs = UserRepository(db), ProjectRepository(db), SessionRepository(db), RunRepository(db)
     oauth = oauth or AtlassianOAuth(cfg.atlassian_client_id, cfg.atlassian_client_secret, cfg.oauth_redirect_uri)
-    reviews, held = ReviewRepository(db), HeldRepository(db)
+    reviews, held, command_log = ReviewRepository(db), HeldRepository(db), CommandLog(db)
     verify.BASELINES.use(BaselineRepository(db))  # baselines measured before a restart are not measured again
     queue = queue or RunQueue(cfg, users, projects, runs, oauth, reviews, held=held)
     accounts = AccountService(cfg, users, oauth, queue)
+    run_service = RunService(users, projects, oauth, queue, runs)
     return App(
         cfg=cfg, oauth=oauth, users=users, projects=projects, sessions=sessions, runs=runs, queue=queue,
         accounts=accounts,
         project_service=ProjectService(users, projects, oauth, queue),
-        run_service=RunService(users, projects, oauth, queue, runs),
+        run_service=run_service, commands=SlackCommands(cfg, users, projects, oauth, reviews, runs, run_service, command_log),
+        command_log=command_log,
         webhooks=WebhookService(cfg, users, projects, runs, queue),
         privacy=PrivacyReporter(users, oauth, accounts),
         poller=Poller(users, projects, oauth, queue), releases=ReleaseMover(cfg, users, projects, oauth),

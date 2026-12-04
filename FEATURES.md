@@ -19,6 +19,7 @@ flowchart LR
 - **Several repos.** One run changes frontend and backend, with a PR in each; or only the repos you tick.
 - **Your conventions.** Follows each repo's CLAUDE.md, AGENTS.md, Copilot, Cursor and other AI rules.
 - **Sent back.** Comment on a ticket after its PR and it works again, updating the same PR.
+- **Retry or resume.** A failed run starts again in one click, or goes on from the analysis it kept.
 - **Right model.** Rates each issue: Haiku, Sonnet or your default; a stronger one takes over if needed.
 
 ## How work starts
@@ -67,6 +68,7 @@ flowchart LR
 - **Review requests.** Posted in the project's Slack channel, tagging each repo's reviewers.
 - **Reminders.** Nobody reviewed it after a few hours? Reviewers are asked again.
 - **Reviews for you.** Mention yourself with a PR link in Slack: it reviews, comments or approves.
+- **Slack assistant.** Write to yourself in Slack, `shadowdev work on MAR-10`, `shadowdev move MAR-10 to In Review`, `shadowdev review <PR link>` or any question about your issues, PRs and runs, in your own words: it acts, moves a ticket, searches Jira and GitHub, reads a repo's files at a branch (never secrets), or answers. Each message is answered at once with 🕵️ ShadowDeving... ⚡, and recorded on the Slack commands tab.
 - **Approve without review.** Branches you name, like `release/*` into `main`, are approved as you.
 
 ## Jira kept tidy
@@ -86,7 +88,7 @@ flowchart LR
 - **Recent runs.** Live progress, logs, time and cost; search, filter, delete.
 - **Live logs.** Your runs' log lines as they happen, like a terminal.
 - **Asks first.** Deleting, stopping, saving changes and signing out are confirmed in a dialog.
-- **Tell me.** Decisions and missing ticket fields by Slack, email, or only on the page.
+- **Tell me.** Decisions, missing ticket fields and failed runs by Slack, email, or only on the page.
 - **Activity.** Every sign-in and change to your accounts and projects.
 
 ## Accounts and limits
@@ -101,6 +103,7 @@ flowchart LR
 - **One server, whole team.** Linux directly, or Docker on macOS, Windows and Linux.
 - **Dry run.** The real pipeline on a made-up issue; nothing sent to Jira or GitHub.
 - **Backups and keys.** `make backup`, and key rotation without anyone reconnecting.
+- **Monitoring.** `/metrics` for run counts, cost and queue, also as a Metrics tab for the admins (with the Slack command counts); `audit` writes who ran what, as CSV or JSON.
 - **Graceful restarts.** Runs in progress finish; queued ones start again.
 
 ## Safe by design

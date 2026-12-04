@@ -308,10 +308,10 @@ td.empty { text-align:center; padding:28px; color:var(--muted); font-family:var(
 .badge::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; }
 .badge.done { color:var(--ok); background:var(--ok-soft); }
 .badge.failed { color:var(--err); background:var(--err-soft); }
-.badge.running, .badge.queued { color:var(--accent); background:var(--accent-soft); }
+.badge.running, .badge.queued, .badge.working { color:var(--accent); background:var(--accent-soft); }
 .badge.running::before { animation:pulse 1.4s ease-in-out infinite; }
-.badge.stopping, .badge.waiting, .badge.question { color:var(--warn); background:var(--warn-soft); }
-form.stop { display:inline; margin-left:6px; }
+.badge.stopping, .badge.waiting, .badge.question, .badge.refused, .badge.interrupted { color:var(--warn); background:var(--warn-soft); }
+form.stop, form.retry { display:inline; margin-left:6px; }
 td.state > .button { margin-left:6px; }
 @keyframes pulse { 50% { opacity:.3; } }
 /* A running run's progress: a bar of its phases, and the step it is on. */
@@ -343,6 +343,10 @@ button.secondary.busy::after, button.danger.busy::after { border-color:var(--tex
             border-bottom:1px solid var(--line); }
 .items li:first-child { border-top:1px solid var(--line); }
 .items form { flex:none; }
+.items li.command { display:block; }
+.command-head { display:flex; align-items:center; gap:8px; }
+.command-head time { margin-left:auto; }
+.command-text { margin-top:6px; overflow-wrap:anywhere; }
 .items small.usage { display:block; margin-top:3px; font-size:12.5px; color:var(--muted); }
 .items small.usage .tag { font-size:11px; padding:1px 7px; margin-right:4px; }
 .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); column-gap:14px; }

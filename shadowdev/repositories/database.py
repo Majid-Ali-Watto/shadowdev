@@ -18,7 +18,7 @@ COPY_DAYS = 7  # how long copies of the database are kept: backups, and the one 
 # Every column encrypted with the key: (table, column).
 ENCRYPTED = (("jira_accounts", "access_token"), ("jira_accounts", "refresh_token"), ("github_accounts", "token"),
              ("claude_accounts", "token"), ("slack_accounts", "token"), ("projects", "webhook_secret"))
-VERSION = 21  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
+VERSION = 25  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (
@@ -75,7 +75,8 @@ CREATE TABLE IF NOT EXISTS slack_accounts (
     user_id       INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE,
     token         BLOB NOT NULL,  -- the developer's Slack user token
     slack_user_id TEXT NOT NULL,
-    team          TEXT NOT NULL
+    team          TEXT NOT NULL,
+    commands_seen TEXT NOT NULL DEFAULT ''  -- timestamp of the last message to themselves read for commands
 );
 CREATE TABLE IF NOT EXISTS projects (
     id               INTEGER PRIMARY KEY,
@@ -161,6 +162,8 @@ CREATE TABLE IF NOT EXISTS runs (
     turns      INTEGER NOT NULL DEFAULT 0,  -- Claude's turns in them
     step       TEXT NOT NULL DEFAULT '',  -- the step it is on while it works (models.run.PHASES)
     urgency    INTEGER NOT NULL DEFAULT 2,  -- by its issue's Jira priority (rules.urgency): the more urgent run first
+    plan       TEXT NOT NULL DEFAULT '',  -- JSON: the analysis it put on the tickets, for a run that resumes from it
+    accounts   TEXT NOT NULL DEFAULT '',  -- the GitHub and Claude accounts it worked with (the audit); never Jira data
     updated    REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS runs_user ON runs (user_id, id);
@@ -178,6 +181,19 @@ CREATE TABLE IF NOT EXISTS activity (  -- what a developer did to their account 
     detail  TEXT NOT NULL DEFAULT ''  -- a label, login or project name; nothing about a Jira account
 );
 CREATE INDEX IF NOT EXISTS activity_user ON activity (user_id, id);
+CREATE TABLE IF NOT EXISTS slack_commands (  -- messages a developer wrote to themselves in Slack for ShadowDev, and how each ended
+    id      INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    ts      TEXT NOT NULL,  -- the Slack message's timestamp
+    kind    TEXT NOT NULL,  -- work, review or question
+    text    TEXT NOT NULL,  -- what the developer wrote after the trigger, clipped
+    status  TEXT NOT NULL,  -- working, done, refused, failed or interrupted
+    reply   TEXT NOT NULL DEFAULT '',  -- what it answered, clipped
+    reply_ts TEXT NOT NULL DEFAULT '',  -- the timestamp of that answer in Slack: not mistaken for a message to read
+    at      REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS slack_commands_user ON slack_commands (user_id, id);
 CREATE TABLE IF NOT EXISTS pull_requests (  -- PRs ShadowDev opened, watched for review comments and failing CI until they close
     id            INTEGER PRIMARY KEY,
     user_id       INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
@@ -288,6 +304,9 @@ ADDED_COLUMNS = (
     ("runs", "urgency", "INTEGER NOT NULL DEFAULT 2"),  # 19
     ("pull_requests", "review", "TEXT NOT NULL DEFAULT ''"),  # 20
     ("pull_requests", "model", "TEXT NOT NULL DEFAULT ''"), ("pull_requests", "opened", "REAL NOT NULL DEFAULT 0"),  # 21
+    ("runs", "plan", "TEXT NOT NULL DEFAULT ''"), ("runs", "accounts", "TEXT NOT NULL DEFAULT ''"),  # 22
+    ("slack_accounts", "commands_seen", "TEXT NOT NULL DEFAULT ''"),  # 23
+    ("slack_commands", "reply_ts", "TEXT NOT NULL DEFAULT ''"),  # 25 (24 added the table)
 )
 # What schema 18 used when nothing was stored, written down by the upgrade to 19 (whose defaults
 # fit any team): the status rules of a project that never set them, and the statuses that start by

@@ -6,7 +6,7 @@ import time
 from ..automation.rules import MAX_NOTE_CHARS
 from ..automation.timing import duration
 from ..models.project import Project
-from ..models.run import ACTIVE, KINDS, MAX_SEARCH, PAGE_SIZE, PHASES, STATUSES, RunPage, phase
+from ..models.run import ACTIVE, KINDS, MAX_SEARCH, PAGE_SIZE, PHASES, RETRYABLE, STATUSES, RunPage, phase
 from .components import confirm, csrf_field, esc, options, plural
 
 SHORT_MESSAGE = 90  # a longer message, or one with a model or note, folds to its first line until opened
@@ -194,7 +194,7 @@ def _rows(runs: RunPage, csrf: str) -> str:
              else "No runs yet. Runs show up here once an issue is queued.")
     return "".join(
         f'<tr><td class="pick">{_pick(r)}</td><td class="issue">{_issue_links(r)}</td><td>{esc(r["project"])}</td>'
-        f'<td class="state"><span class="badge {esc(r["status"])}">{esc(r["status"])}</span>{_stop_button(r, hidden)}'
+        f'<td class="state"><span class="badge {esc(r["status"])}">{esc(r["status"])}</span>{_stop_button(r, hidden)}{_retry_buttons(r, hidden)}'
         f'{_progress(r)}</td>'
         f'<td class="msg">{_details(r)}</td>'
         f'<td class="when">{_when(r["updated"])}</td></tr>'
@@ -292,3 +292,15 @@ def _stop_button(run, hidden: str) -> str:
                   "tests are stopped, nothing more is pushed or written to Jira, and the ticket is left as it was.", "Stop run")
     return (f'<form method="post" action="/stop" class="stop"{ask}>{hidden}'
             f'<input type="hidden" name="run_id" value="{esc(run["id"])}"><button class="danger small">Stop</button></form>')
+
+
+def _retry_buttons(run, hidden: str) -> str:
+    """Run a failed or stopped run again; from the analysis it kept, when it kept one (it failed after
+    putting it on its tickets). Work on a pull request starts again by itself."""
+    if run["status"] not in RETRYABLE or "#" in run["issue_key"] or not run["project_id"]:
+        return ""
+    resume = ('<button name="from" value="analysis" class="small" title="Go on from the analysis the run kept, so '
+              'the issues are not analysed again">Resume</button>') if run["plan"] and run["status"] == "failed" else ""
+    return (f'<form method="post" action="/runs/retry" class="retry">{hidden}'
+            f'<input type="hidden" name="run_id" value="{esc(run["id"])}">{resume}'
+            '<button class="secondary small" title="Start over with the same issues, note and repos">Retry</button></form>')

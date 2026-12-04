@@ -27,6 +27,7 @@ MINUTES_RE = re.compile(r"\d{1,4}(\.\d{1,2})?")  # up to two decimals: 0.25 is 1
 @dataclass(frozen=True)
 class Limits:
     jira_polling: bool = False  # ask Jira for new assignments, for a machine its webhooks can't reach (a laptop)
+    slack_commands: bool = False  # read their Slack messages to themselves for commands (services/slack_commands.py)
     jira_poll_minutes: float = 15  # how often; a project's first poll looks back this far
     github_poll_minutes: float = 1  # how often its PRs are read on GitHub: review comments, CI
     slack_poll_minutes: float = 1  # how often the projects' Slack channels are read: review requests
@@ -86,7 +87,7 @@ def from_form(values: dict[str, str]) -> Limits:
     """Limits from the Settings form: the switch is on when its checkbox was sent; a time is minutes,
     with up to two decimals, and a count a whole number, each within its BOUNDS. Raises ValueError,
     with a message for the developer."""
-    picked = {"jira_polling": values.get("jira_polling") == "on"}
+    picked = {"jira_polling": values.get("jira_polling") == "on", "slack_commands": values.get("slack_commands") == "on"}
     for name, (low, high) in MINUTES.items():
         text = (values.get(name) or "").strip()
         if not MINUTES_RE.fullmatch(text) or not low <= float(text) <= high:

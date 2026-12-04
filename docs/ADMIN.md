@@ -80,7 +80,9 @@ add projects on, comma-separated, e.g. `https://office.atlassian.net,https://hom
 Atlassian account use the server and its machine. `ATLASSIAN_CLIENT_ID`,
 `ATLASSIAN_CLIENT_SECRET`, `PUBLIC_URL`, `SHADOWDEV_SECRET_KEY` (encrypts developers' tokens; see
 *Backups and the key* to change it),
-`WEBHOOK_SECRET` (optional: the shared `/webhook`; each project also has its own), `HOST`, `PORT`, and,
+`WEBHOOK_SECRET` (optional: the shared `/webhook`; each project also has its own), `METRICS_TOKEN` (optional,
+at least 32 characters: turns on `/metrics`, see *Starting and stopping*), `ADMIN_EMAILS` (optional: the
+emails of the admins' Jira accounts, separated by commas; they get the *Metrics* tab, see *Starting and stopping*), `HOST`, `PORT`, and,
 optional for emailing developers, `SMTP_HOST`, `SMTP_PORT` (587, STARTTLS; 465 for TLS from the start; a relay
 on `localhost` may be unencrypted), `SMTP_USERNAME`, `SMTP_PASSWORD` and `SMTP_FROM`.
 
@@ -107,6 +109,30 @@ address and minute: `/` (the login page) 120, `/health` 60, starting a sign-in a
 30 each, and `/webhook` 600; more are answered `429` with `Retry-After`. The test messages of a
 project are limited to 6 a minute. Behind a reverse proxy or tunnel on the same machine, the client
 is the address the proxy puts last in `X-Forwarded-For`.
+
+`GET /metrics` exists only with `METRICS_TOKEN` set in `.env` (without it the page is not found), and answers
+Prometheus's text format to `Authorization: Bearer <the token>`, at most 30 times a minute per client address:
+`shadowdev_runs`, `_runs_cost_dollars` and `_runs_seconds` by status (the runs still kept: each developer's latest
+200 finished ones and all active ones, so they are gauges), `shadowdev_runs_working` (a worker is on them) and
+`_runs_waiting` (queued, waiting for their turn or a Claude usage limit), `shadowdev_slack_commands` (the kept
+Slack commands by kind and status) and when a run last changed. Counts
+only: no developer, project, issue or message. A stalled queue shows as `shadowdev_runs_waiting > 0` with
+`shadowdev_runs_working == 0` for longer than a Claude limit's wait.
+
+The same numbers are on the **Metrics** tab of the page, for the developers whose Jira account has an email in
+`ADMIN_EMAILS` (Atlassian has verified it; no one else gets the tab or the numbers, and without the setting no one
+does). It is the same counts only, across every developer: it shows no names, projects or issues. It reads them when
+the page loads; *Refresh* reads them again.
+
+`python -m shadowdev audit [--since YYYY-MM-DD] [--format csv|json]` (run it where the server's `.env` is, also while
+the server runs; in Docker, inside the container) writes every developer's kept runs, oldest first, to standard output: run,
+when it last changed, developer, project, issues, status, message, model, the GitHub and Claude accounts it worked
+with, seconds, cost and Claude turns. It is a command, not a page: whoever runs it can read the database already,
+and no developer sees another's runs. A run's log and note are not in it, and CSV cells that a spreadsheet would
+read as a formula start with `'`. Only the runs still kept (the latest 200 finished ones of each developer, see
+*Recent runs*) are in it, so write it to a file on a schedule (`umask 077; python -m shadowdev audit --since
+2026-01-01 > audit.csv`) if you need the history. It holds personal data (names, accounts): keep it as private as
+a backup.
 
 The server holds at most 64 connections at once. It gives a request 30 seconds to arrive in full
 (its request line, headers and body) and waits at most 20 seconds between two sends from a client,
@@ -194,7 +220,8 @@ security:
 - [ ] Run it as a service so it survives reboots: `make service` (the systemd unit in `deploy/`), or
       `make docker-service` in Docker; see [deploy/README.md](../deploy/README.md). The systemd
       service's logs then go to the journal too
-- [ ] Point the reverse proxy's or a monitor's health check at `/health`
+- [ ] Point the reverse proxy's or a monitor's health check at `/health`; for run counts and a stalled-queue
+      alert, set `METRICS_TOKEN` and scrape `/metrics`
 - [ ] `make backup` on a schedule (e.g. a daily cron job), copied off the machine with the key kept
       separately
 - [ ] Disk encryption, and OS updates (bubblewrap, git, the kernel)

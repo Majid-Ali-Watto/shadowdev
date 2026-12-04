@@ -36,7 +36,8 @@ def show_editor(req: Request, user, csrf: str, project: Project | None, values: 
     statuses = service.jira_statuses(user, project.cloud_id if project else values.get("cloud_id", ""),
                                      values.get("jira_keys", ""))
     needs = needs_count(user, req.app.overview.of(user))
-    req.html(project_page(req.app.cfg, user, values, project, secret, csrf, nonce, req.theme(), error, statuses, needs),
+    req.html(project_page(req.app.cfg, user, values, project, secret, csrf, nonce, req.theme(), error, statuses, needs,
+                          user.is_admin(req.app.cfg.admin_emails)),
              nonce, status=status)
 
 

@@ -5,8 +5,14 @@ On a narrow screen the sidebar is a bar on top (style.css)."""
 from ..models.user import User
 from .components import MARK, THEME_TOGGLE, confirm, esc, plural
 
-TABS = (("overview", "Overview"), ("runs", "Run issues"), ("recent", "Recent runs"), ("logs", "Live logs"), ("projects", "Projects"),
-        ("accounts", "Accounts"), ("settings", "Settings"), ("activity", "Activity"), ("features", "Features"))
+TABS = (("overview", "Overview"), ("runs", "Run issues"), ("recent", "Recent runs"), ("logs", "Live logs"), ("commands", "Slack commands"), ("projects", "Projects"),
+        ("accounts", "Accounts"), ("settings", "Settings"), ("activity", "Activity"), ("metrics", "Metrics"),
+        ("features", "Features"))
+ADMIN_TABS = ("metrics",)  # shown only to the admins (ADMIN_EMAILS)
+
+
+def tabs_for(admin: bool) -> tuple[tuple[str, str], ...]:
+    return tuple(t for t in TABS if admin or t[0] not in ADMIN_TABS)
 
 # Each section's icon in the sidebar (24x24 outline paths, drawn in the text's colour).
 ICONS = {
@@ -15,11 +21,13 @@ ICONS = {
     "runs": '<path d="M6 4l14 8-14 8z"/>',
     "recent": '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     "logs": '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M13 15h4"/>',
+    "commands": '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/><path d="M8.5 10.5h7M8.5 13.5h4"/>',
     "projects": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
     "accounts": '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
     "settings": '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/>'
                 '<circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
     "activity": '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+    "metrics": '<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>',
     "features": '<path d="M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7z"/>',
 }
 
@@ -45,10 +53,10 @@ def automation_state(user: User) -> tuple[str, str, str, str]:
             "/?tab=projects")
 
 
-def sidebar(user: User, hidden: str, current: str, needs: int, tabs: bool) -> str:
+def sidebar(user: User, hidden: str, current: str, needs: int, tabs: bool, admin: bool = False) -> str:
     """`current`: the section shown, or the one the page is part of (the project editor: projects).
     `needs`: how many things need the developer (overview.needs_count), on Overview. `tabs`: the
-    sections are this page's tabs; else links to them."""
+    sections are this page's tabs; else links to them. `admin`: the developer is an admin (User.is_admin)."""
     def link(key: str, label: str) -> str:
         on = key == current
         attrs = (f' id="tab-{key}" role="tab" aria-controls="panel-{key}" data-tab="{key}"'
@@ -64,7 +72,7 @@ def sidebar(user: User, hidden: str, current: str, needs: int, tabs: bool) -> st
     return f"""<aside class="side">
   <div class="side-brand">{MARK}<span>ShadowDev</span></div>
   <a class="side-status {kind}" href="{href}" title="{esc(sentence)}" role="status">{esc(word)}</a>
-  <nav class="side-nav"{nav_role} aria-label="Sections">{"".join(link(k, label) for k, label in TABS)}</nav>
+  <nav class="side-nav"{nav_role} aria-label="Sections">{"".join(link(k, label) for k, label in tabs_for(admin))}</nav>
   <div class="side-foot">
     <p class="side-user">Signed in as {esc(user.display_name)}{f" ({esc(user.email)})" if user.email else ""}</p>
     <div class="side-actions">{THEME_TOGGLE}

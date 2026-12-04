@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from ..models.run import RunFilter
 from ..models.user import User
+from ..services import metrics as run_metrics
 from ..services.errors import UserError
 from ..views.auth import login_page
 from ..views.home import NOTICES, home_page
@@ -34,8 +35,14 @@ def render(req: Request, user: User, csrf: str, tab: str = "", error: str = "", 
     page = home_page(req.app.cfg, user, projects, hooks, req.app.runs.search(user.id, run_filter or RunFilter()), csrf, nonce,
                      theme=req.theme(), tab=tab, error=error, notice=notice, answering=answering,
                      claude_usage=req.app.accounts.claude_usage(user), activity=activity,
-                     overview=req.app.overview.of(user))
+                     overview=req.app.overview.of(user), metrics=metrics_of(req, user),
+                     commands=req.app.command_log.recent(user.id))
     req.html(page, nonce, status=status, cookies=cookies)
+
+
+def metrics_of(req: Request, user: User):
+    """The server's metrics for an admin (cfg.admin_emails), None for anyone else: it is not in their page."""
+    return run_metrics.read(req.app.runs, req.app.queue, req.app.command_log) if user.is_admin(req.app.cfg.admin_emails) else None
 
 
 def show(req: Request) -> None:
@@ -212,6 +219,8 @@ ROUTES = {
         delay_minutes=p.form.get("delay", "")))),
     ("POST", "/runs/delete"): Route(action("runs-deleted", lambda req, p: req.app.run_service.delete(
         p.user, [i for i in p.lists.get("run_id", []) if id_text(i)]))),
+    ("POST", "/runs/retry"): Route(action("retried", lambda req, p: req.app.run_service.retry(
+        p.user, id_text(p.form.get("run_id", "")), resume=p.form.get("from") == "analysis"))),
     ("POST", "/stop"): Route(action("stopping", lambda req, p: req.app.run_service.stop(
         p.user, id_text(p.form.get("run_id", ""))))),
     ("POST", "/pause"): Route(action("paused", lambda req, p: req.app.accounts.set_paused(p.user, True))),

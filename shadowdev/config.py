@@ -7,11 +7,13 @@ from pathlib import Path
 
 from .clients.mail import Smtp
 from .models.limits import Limits
+from .models.settings import EMAIL_RE
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # Where v1 kept its project files; read once, when a v1 database is upgraded.
 LEGACY_PROJECTS_DIR = PROJECT_ROOT / "projects"
 ANY_SITE = "*"
+MIN_METRICS_TOKEN = 32  # characters: the token of GET /metrics is guessable only if it is short
 
 
 def read_settings(dotenv: Path) -> dict[str, str]:
@@ -102,6 +104,8 @@ class Config:
     data_dir: Path = PROJECT_ROOT / "data"  # database and per-developer Claude config; never in a sandbox
     worktree_root: Path = PROJECT_ROOT / "worktrees"
     smtp: Smtp | None = None  # optional: the account developers' emails are sent from (SMTP_*)
+    metrics_token: str | None = field(default=None, repr=False)  # optional: what GET /metrics asks for; none: no /metrics
+    admin_emails: tuple[str, ...] = ()  # optional: developers with a Jira account of these emails see the Metrics tab
 
     @property
     def oauth_redirect_uri(self) -> str:
@@ -148,6 +152,13 @@ class Config:
                         env.get("SMTP_PASSWORD", ""))
             if smtp.username and not smtp.password:
                 raise SystemExit("Missing required environment variable: SMTP_PASSWORD (SMTP_USERNAME is set)")
+        metrics_token = env.get("METRICS_TOKEN") or None
+        if metrics_token and len(metrics_token) < MIN_METRICS_TOKEN:
+            raise SystemExit(f"METRICS_TOKEN must be at least {MIN_METRICS_TOKEN} characters: make one with "
+                             "python3 -c 'import secrets; print(secrets.token_urlsafe(32))'")
+        admins = tuple(a.strip().lower() for a in (env.get("ADMIN_EMAILS") or "").split(",") if a.strip())
+        if bad := [a for a in admins if not EMAIL_RE.fullmatch(a)]:
+            raise SystemExit(f"ADMIN_EMAILS: {bad[0]!r} is not an email address (separate several with commas)")
         sites = env.get("JIRA_SITES") or env.get("JIRA_BASE_URL")  # JIRA_BASE_URL: the v1 name, one site
         if not sites:
             raise SystemExit("Missing required environment variable: JIRA_SITES (e.g. https://acme.atlassian.net)")
@@ -166,4 +177,6 @@ class Config:
             sandbox_tasks_max=_cap(env.get("SANDBOX_TASKS_MAX"), 2048, "SANDBOX_TASKS_MAX"),
             sandbox_tmp_mb=_cap(env.get("SANDBOX_TMP_MB"), 1024, "SANDBOX_TMP_MB"),
             smtp=smtp,
+            metrics_token=metrics_token,
+            admin_emails=admins,
         )

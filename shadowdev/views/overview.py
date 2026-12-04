@@ -41,7 +41,7 @@ def _clip(text: str) -> str:
     return text if len(text) <= CLIP else text[:CLIP - 1].rstrip() + "…"
 
 
-def _ago(at: float, now: float) -> str:
+def ago(at: float, now: float) -> str:
     minutes = max(0, int(now - at) // 60)
     if minutes < 60:
         return "just now" if minutes < 1 else f"{minutes} min ago"
@@ -57,7 +57,7 @@ def _item(icon: str, kind: str, title: str, detail: str, action: str) -> str:
 def _needs(user: User, o: Overview, now: float) -> str:
     items = []
     for run in o.needs[:SHOWN]:
-        key, where = esc(run["issue_key"]), f'{esc(run["project"])} · {_ago(run["updated"], now)}'
+        key, where = esc(run["issue_key"]), f'{esc(run["project"])} · {ago(run["updated"], now)}'
         if run["status"] == "question":
             asked = [q for qs in json.loads(run["questions"] or "{}").values() for q in qs]
             items.append(_item("?", "q", f"{key} asks you {plural(len(asked), 'question')}",

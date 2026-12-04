@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 PAGE_SIZE = 20
 MAX_SEARCH = 100  # characters of a search; more is cut off
 ACTIVE = ("queued", "running", "stopping")  # a run in one of these can't be deleted
+RETRYABLE = ("failed", "stopped")  # a run that ended in one of these can be queued again from Recent runs
 
 # The status filter: its value, label, and the statuses it shows.
 STATUSES = {

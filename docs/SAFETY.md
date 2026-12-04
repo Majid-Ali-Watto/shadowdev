@@ -119,6 +119,40 @@ delete its branch. An issue whose last run **failed or was stopped** is not star
 webhook or by polling (ShadowDev's own comment about the failure updates the issue, which would
 otherwise start it again each time): start it again with **Run issues now**.
 
+**Who can see what.** A developer sees only their own runs, logs, activity and Slack commands. The server's admin, who holds the
+database and its key, can read all of it already; three things make that easier to watch without widening it: `/metrics`
+(only with `METRICS_TOKEN`, counts only), the Metrics tab (only for the admins in `ADMIN_EMAILS`, the same counts)
+and the `audit` command (a command on the server, never a page; no run log or note). All are in ADMIN.md.
+
+**Commands in Slack.** Only with the developer's switch on (*Take commands from my Slack messages to myself*). A
+message counts only when the developer wrote it themselves in their own conversation with themselves (where nobody
+else can write) and it starts with the trigger word. It is checked like the same thing started on the page: the issue
+must be assigned to them in Jira, a PR must be in a repo of a project they joined, and a review follows every rule of
+reviews (never their own PR, reviews switched on for the repo). Messages in words that are not an exact command are
+understood by Claude in two separate calls, both text only (no tools, no checkout, an empty folder, no network of its own):
+the first sees only the developer's own message and says whether it asks for work, a review, a move to another
+status or an answer (and, for those, the status they name, or what to search for); the issue keys
+and PR links acted on are read from the message itself, never from Claude's output, so nothing a ticket or a PR says can
+choose what is started. The second makes the answer from facts about the issues and PRs the message names (other
+people's words, so marked as data it never follows) and the developer's own runs and PRs, and can only write text to the
+developer's own conversation, with Slack's markup escaped so it can't mention or link anyone. Claude never acts: what is
+done is done by ShadowDev, from what it validates. A move changes only an issue in a project the developer joined
+that is assigned to them (checked in Jira), and only by a transition Jira lists for that issue, found by comparing the
+status the developer named with what Jira offers; a search reads only the developer's own projects and repos, with the
+search words reduced to letters, digits, dots and hyphens so they cannot change the query. A question about what a
+repo's files say looks through up to 24 files (100 KB each) at a branch, tag or commit of one of the developer's projects' repos,
+through GitHub with the developer's token (`services/code_facts.py`): the branch and file names are cut to letters,
+digits and `. _ - /`, files that hold secrets (`.env`, keys, certificates, credentials, state files) are never read, and
+a value after a name like password, secret or token, and any line with a known kind of token or private key, is hidden
+before the text goes to Claude (the repo's text is hostile like a ticket's, given as data). A reply is escaped before anything is added to it (`services/slack_text.py`), so
+Claude's text cannot mention or link anyone; the only links made are to the developer's own projects' issues and repos' PRs. A reply in a thread ShadowDev answered needs no trigger word, only the developer's own
+replies count (not what ShadowDev said there, which it posts as the developer: told apart by its acknowledgement line, its
+recorded answers and the review lines), and an issue or PR named earlier in the thread is read for an answer only,
+never acted on. Each message is recorded
+(clipped: what was written after the trigger and the answer, the latest 100 per developer, in `slack_commands`) and
+shown only to its own developer, on the Slack commands tab, as escaped text; the metrics hold only counts of them by
+kind and status. They are deleted with the developer.
+
 **What stays the reviewers' job.** Anyone who can write a ticket can steer what Claude writes, and
 the PR is opened under the developer's name. The tests ran the change's own code, so their result
 is a check, not proof. Protect `release/*` on GitHub so every PR needs an approving review, and

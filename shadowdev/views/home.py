@@ -3,16 +3,19 @@ projects, accounts, settings, activity, features) and who is signed in, and besi
 section shown. Every section is in the page, so switching is instant; ?tab= picks the one shown, so
 links, reloads and the page after a form all land on the right one, with scripts off too."""
 from ..config import Config
+from ..models.metrics import Metrics
 from ..models.overview import Overview
 from ..models.project import Project
 from ..models.run import RunPage
 from ..models.user import User
 from .accounts import accounts_panel
 from .activity import activity_panel
+from .commands import commands_panel
 from .components import alert, app_scripts, csrf_field, esc, page
 from .features import features_panel
-from .layout import TABS, automation_state, page_head, shell, sidebar
+from .layout import automation_state, page_head, shell, sidebar, tabs_for
 from .logs import logs_panel
+from .metrics import metrics_panel
 from .overview import needs_count, overview_panel
 from .projects import projects_panel
 from .runs import recent_panel, runs_panel
@@ -40,6 +43,7 @@ NOTICES = {
     "resumed": ("settings", "Automation resumed."),
     "limits": ("settings", "Timing and limits saved. Polls use them from their next round, runs from their start."),
     "runs-deleted": ("recent", "Selected runs removed from Recent runs."),
+    "retried": ("recent", "Queued again. Progress shows up here."),
     "stopping": ("recent", "Stopping the run. Nothing more is pushed or written to Jira; the ticket is left as it was."),
 }
 
@@ -54,15 +58,18 @@ def first_tab(user: User) -> str:
 def home_page(cfg: Config, user: User, projects: list[Project], secrets: dict[int, str], runs: RunPage, csrf: str,
               nonce: str, theme: str = "", tab: str = "", error: str = "", notice: str = "", answering=None,
               claude_usage: dict[int, tuple[str, bool]] | None = None,
-              activity: tuple[list[tuple[float, str, str]], int, int] = ([], 1, 1), overview: Overview | None = None) -> str:
-    """`tab`: the one shown (a key of TABS; anything else means first_tab). `error` and `notice`
+              activity: tuple[list[tuple[float, str, str]], int, int] = ([], 1, 1), overview: Overview | None = None,
+              metrics: Metrics | None = None, commands: list[dict] | None = None) -> str:
+    """`tab`: the one shown (a key of layout.TABS; anything else means first_tab). `error` and `notice`
     show at the top of that tab. `answering`: a run whose questions the Run issues tab's form answers.
     `claude_usage`: AccountService.claude_usage, per Claude account. `activity`: a page of UserRepository.activity.
-    `overview`: OverviewService.of the developer."""
+    `overview`: OverviewService.of the developer. `metrics`: the server's, for an admin (who gets the Metrics tab); else none.
+    `commands`: the developer's Slack commands (CommandLog.recent)."""
     overview = overview or Overview()
     claude_usage = claude_usage or {}
     hidden = csrf_field(csrf)
-    if tab not in dict(TABS):
+    tabs = tabs_for(metrics is not None)
+    if tab not in dict(tabs):
         tab = first_tab(user)
     joined = [p for p in projects if p.id in user.subscriptions]
     panels = {
@@ -70,17 +77,20 @@ def home_page(cfg: Config, user: User, projects: list[Project], secrets: dict[in
         "runs": runs_panel(user.limits.max_parallel_runs, joined, csrf, answering),
         "recent": recent_panel(runs, csrf),
         "logs": logs_panel(),
+        "commands": commands_panel(commands or []),
         "projects": projects_panel(cfg, user, projects, secrets, hidden, claude_usage),
         "accounts": accounts_panel(user, hidden, claude_usage),
         "settings": settings_panel(user, hidden),
         "activity": activity_panel(*activity),
+        "metrics": metrics_panel(metrics, bool(cfg.metrics_token)) if metrics else "",
         "features": features_panel(),
     }
     sections = "".join(
         f'<section id="panel-{key}" role="tabpanel" aria-labelledby="tab-{key}"{"" if key == tab else " hidden"}>'
         f'{alert(error) + alert(notice, "notice") if key == tab else ""}{panels[key]}</section>'
-        for key, _ in TABS)
-    side = sidebar(user, hidden, tab, needs_count(user, overview), tabs=True)
+        for key, _ in tabs)
+    side = sidebar(user, hidden, tab, needs_count(user, overview), tabs=True,
+                   admin=metrics is not None)
     return page("ShadowDev", shell(side, sections) + app_scripts(nonce), theme, app=True)
 
 

@@ -165,9 +165,20 @@ class UserRepository:
     def save_slack(self, user_id: int, token: str, slack_user_id: str, team: str) -> None:
         """The developer's one Slack account; saving again replaces it."""
         with closing(self.db.connect()) as conn, conn:
-            conn.execute("INSERT INTO slack_accounts VALUES (?, ?, ?, ?) ON CONFLICT (user_id) DO UPDATE SET "
-                         "token = excluded.token, slack_user_id = excluded.slack_user_id, team = excluded.team",
+            conn.execute("INSERT INTO slack_accounts (user_id, token, slack_user_id, team) VALUES (?, ?, ?, ?) "
+                         "ON CONFLICT (user_id) DO UPDATE SET token = excluded.token, "
+                         "slack_user_id = excluded.slack_user_id, team = excluded.team, commands_seen = ''",
                          (user_id, self.db.encrypt(token), slack_user_id, team))
+
+    def commands_seen(self, user_id: int) -> str:
+        """The timestamp of the last message to themselves read for commands; "" before the first look."""
+        with closing(self.db.connect()) as conn:
+            row = conn.execute("SELECT commands_seen FROM slack_accounts WHERE user_id = ?", (user_id,)).fetchone()
+        return row[0] if row else ""
+
+    def mark_commands_seen(self, user_id: int, ts: str) -> None:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("UPDATE slack_accounts SET commands_seen = ? WHERE user_id = ?", (ts, user_id))
 
     def remove_slack(self, user_id: int) -> None:
         with closing(self.db.connect()) as conn, conn:

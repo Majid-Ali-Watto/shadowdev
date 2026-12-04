@@ -115,6 +115,11 @@ class LimitsTest(Env):
             Config.from_env({**env, "SMTP_HOST": "smtp.example.com", "SMTP_FROM": "a@b", "SMTP_USERNAME": "dev"})
         with self.assertRaisesRegex(SystemExit, "SMTP_PORT"):
             Config.from_env({**env, "SMTP_HOST": "smtp.example.com", "SMTP_FROM": "a@b", "SMTP_PORT": "x"})
+        self.assertEqual(cfg.admin_emails, ())  # no admins: no Metrics tab
+        self.assertEqual(Config.from_env({**env, "ADMIN_EMAILS": " Ann@Example.com, bo@example.com ,"}).admin_emails,
+                         ("ann@example.com", "bo@example.com"))
+        with self.assertRaisesRegex(SystemExit, "ADMIN_EMAILS"):
+            Config.from_env({**env, "ADMIN_EMAILS": "ann@example.com bo"})
 
     def test_email_is_encrypted_except_to_a_relay_on_this_machine(self):
         for host, port, tls, ssl_ in (("smtp.example.com", 587, True, False), ("localhost", 25, False, False),

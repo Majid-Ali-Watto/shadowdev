@@ -92,6 +92,14 @@ says what follows.
 change (the server tells the page), and a running run shows a progress bar of its phases (checking,
 cloning, analysing, changing, testing, publishing) with the step it is on, and a link to its log so far;
 and the ticket gets comments with the analysis and the PRs. Your latest 200 finished runs are kept.
+
+A **failed** or **stopped** run of Jira issues has a **Retry** button: it queues the same issues again, with the
+same note and repos, after checking again that they are still assigned to you. A run that failed after its
+analysis was on the ticket (tests that kept failing, a branch GitHub refused) also has **Resume**: it goes on
+from that analysis, so the issues are not analysed again and the root cause or plan is not posted twice. Use
+**Retry** when the ticket changed and the analysis should be done again. An issue whose branch was pushed is
+skipped, as for any run (close its PR and delete its branch to start over). A resumed run that is still
+waiting when the server restarts analyses afresh. Work on a pull request starts again by itself.
 Search them by issue key, message or note, narrow them under **Filters** by status, project, and
 type (Jira issues or pull requests), and page through them 20 at a time; the search and filters are
 in the address, so a filtered list can be bookmarked or shared.
@@ -310,7 +318,8 @@ Claude reported (for a subscription, what that use would cost on the API), and l
 what the server logged while it worked (what Claude read, said and changed, the commands and their
 results). The log is yours alone, and is deleted with the run. When Jira access of one of your
 accounts was lost or a GitHub token expires within a week, **Overview** says so under *Needs you*.
-The **Activity** tab lists sign-ins and changes to your accounts and projects.
+The **Activity** tab lists sign-ins and changes to your accounts and projects. The **Slack commands** tab lists what you
+asked in your own Slack conversation (see *Commands to yourself* below).
 
 ## It is you, everywhere
 
@@ -341,7 +350,7 @@ Slack is only read and posted to where both are set up: you connected Slack, and
 | Prove bug fixes | no regression test is asked for or run without the fix |
 | Work again on reopened issues | an issue with its branch is always skipped |
 | Switch Claude account at its limit (**off** by default) | runs wait for the reset of the project's own Claude account |
-| Tell me: decisions a run needs / tickets not complete yet | each its own way: *In Slack* (the default), *By email*, *Slack and email*, or *Only on this page*. Slack needs Slack connected. Email needs `SMTP_HOST` on the server, and goes to the address under *Email me at*, else the email of the project's Jira account, else its GitHub account's (not GitHub's noreply address), else the one you signed in with. *Try it* sends a sample Slack message or email (made-up tickets with the project's keys), 3 of each per project, each a different kind, 30 seconds apart; the email ones count again for a new address. They follow the saved settings, so save first |
+| Tell me: decisions a run needs / tickets not complete yet / runs that failed | each its own way: *In Slack* (the default), *By email*, *Slack and email*, or *Only on this page*. Slack needs Slack connected. A failed run is told with why, and a link to Recent runs; one you stop yourself is not. Email needs `SMTP_HOST` on the server, and goes to the address under *Email me at*, else the email of the project's Jira account, else its GitHub account's (not GitHub's noreply address), else the one you signed in with. *Try it* sends a sample Slack message or email (made-up tickets with the project's keys), 3 of each per project, each a different kind, 30 seconds apart; the email ones count again for a new address. They follow the saved settings, so save first |
 | Move the ticket | its status is never changed |
 | Comment on the ticket | no plan (nor root cause, in a project without a root cause field), PR links, failures or questions (and so no questions, and no reopening: it is found by the PR links comment) |
 | Fill the root cause field (shown when the project has one) | a bug's root cause field is left alone |
@@ -372,7 +381,7 @@ PR's base branch, so a PR cannot change how it is judged. They are text: a repo'
 
 Connect **Slack** on your page with your own user token: create a Slack app for yourself at
 api.slack.com/apps, give it the *User Token Scopes* `chat:write`, `reactions:write`,
-`channels:history` and `groups:history`, install it, and paste its *User OAuth Token* (`xoxp-…`). ShadowDev then posts and
+`channels:history` and `groups:history` (and `im:history` and `im:write`, for the commands below), install it, and paste its *User OAuth Token* (`xoxp-…`). ShadowDev then posts and
 reads in Slack as you. A project's owner sets its **Slack channel for reviews** (the channel's ID)
 and each repo's **reviewers** (Slack member IDs, e.g. two for the frontend repo and two for the
 backend one) in the project editor. Then, checked once a minute, with nothing having to reach
@@ -422,6 +431,42 @@ ShadowDev from outside:
   branches that are protected on GitHub. Saving checks that each name or pattern matches a branch
   of the project's repos on GitHub. These approvals ask Claude nothing, so the Claude account's
   usage limits never hold them.
+- **Commands to yourself.** Under *Settings → Timing and limits*, switch on *Take commands from my Slack
+  messages to myself* (it needs a Slack token with the scopes `im:history` and `im:write`: save the token again
+  under Accounts if yours is older). Then a message you write to yourself in Slack that starts with `shadowdev`
+  (any capitals, after at most a word like "hey") is for ShadowDev, read every Slack interval (no HTTPS or public
+  address needed). Each message for it is first acknowledged at once with the same line, *🕵️ ShadowDeving... ⚡*, in its thread (so you know it arrived), then answered there, briefly: only the result, no explanation, laid out for Slack (bullets for lists; every issue of your projects and every PR of your repos in the reply is a link). Three forms are done exactly as written:
+  `shadowdev work on MAR-10, use the existing helper` starts MAR-10 as Run issues now does (several keys and ranges
+  work, `MAR-1 to MAR-3`; what follows the keys is the note), and `shadowdev review <PR link>` (or `owner/name#12`)
+  reviews that PR as a review asked for in the project's channel would, and `shadowdev move MAR-10 to In Review` (or
+  "MAR-1 and MAR-2 to Done") moves issues to another status, only along a transition Jira offers from where the issue
+  is, and only for issues assigned to you (it says which statuses it can go to when it can't; Jira may refuse a
+  transition that asks for a field; moving an issue into a status that starts runs, like *To Do*, starts one as usual).
+  Anything else, in any words, Claude (your
+  Claude account, so it counts against its usage) works out: "shadowdev can you take care of MAR-10 today", "shadowdev
+  mar-2204 is about what?", "shadowdev which of my runs failed?", "shadowdev how is <PR link> doing?". A question is
+  answered from the issues and PRs the message names (in your projects; `mar 2207` and `2207 and 2208` count as keys, to read only), the issues assigned to you that are not done when it asks about tickets, your latest runs, the PRs ShadowDev opened
+  for you that it still watches and, when the question is about PRs, your open PRs on GitHub now (all those you opened,
+  by hand too, in your projects' repos), and, for a PR you name, its checks and open review comments. A question about
+  something you name by neither issue key nor link ("who added the login check?") searches your projects' Jira issues
+  and their repos' PRs and commits by those words, and tells who made what it finds (only titles, messages and who:
+  it does not read code), and from what Claude knows otherwise; it cannot change anything. A question about what a repo
+  says ("what does release/15 of marketplace-services set for the upload limit?") looks through that repo's files at
+  that branch or tag through GitHub (read only: up to 24 files of at most 100 KB, picked by the words of your question
+  and by names like config, settings and constants; only the lines that match are shown, of up to 6 files; only your
+  projects' repos): files
+  that hold secrets (`.env`, keys, certificates, credentials) are never read, and a line that looks like a password,
+  token or key is hidden. What it reads goes to Claude to answer from, and the answer to your Slack. Only a clear request starts
+  work or a review, and which issues and PRs they are is read from your message, never decided by Claude; a message with a
+  question mark is always answered, not run. The same checks as on the page apply (the issue must be assigned to you; a
+  PR must be in a repo of one of your projects, and not your own), and you can stop a run from Recent runs. Only
+  messages you wrote count, and only those written after you switched it on; at most 10 are answered at a time.
+  To ask again, reply in the thread where it answered: there you don't need to write `shadowdev`, and a question that
+  leaves out the issue or PR is answered about the one you named earlier in that thread (a follow-up never starts work
+  or a review by itself unless it names the issue or PR).
+  Every message is also recorded on the **Slack commands** tab (yours alone): what you wrote, what it was (work, review
+  or question), how it ended (done, refused, failed) and the answer; the latest 100 are kept. A work or review request
+  also shows under **Recent runs** once it starts. A message the server stopped on shows as interrupted: write it again.
 
 Each PR gets at most 5 rounds of fixes, 3 of CI fixes and 5 of reviews. These runs show under **Recent runs**
 like any other, named after the PR (`acme/fe#12`), and can be stopped there.

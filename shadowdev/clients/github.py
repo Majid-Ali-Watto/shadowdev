@@ -1,4 +1,6 @@
+import base64
 import calendar
+import re
 import time
 from urllib.parse import quote, urlencode
 
@@ -81,6 +83,70 @@ class GitHub:
         """The repo's PRs from `branch` (open, closed and merged), newest first."""
         query = urlencode({"head": f"{owner_repo.split('/')[0]}:{branch}", "state": "all", "per_page": 20})
         return self._request("GET", f"/repos/{owner_repo}/pulls?{query}") or []
+
+    def open_prs(self, owner_repo: str, login: str) -> list[dict]:
+        """The open PRs that `login` made in the repo, newest first (at most 30): number, title, draft, created_at."""
+        query = urlencode({"q": f"repo:{owner_repo} is:pr is:open author:{login}", "sort": "created", "order": "desc",
+                           "per_page": 30})
+        return (self._request("GET", f"/search/issues?{query}") or {}).get("items") or []
+
+    def search_prs(self, owner_repo: str, words: str) -> list[dict]:
+        """The repo's PRs (any state) whose title or text has the words, best match first (at most 5): number, title,
+        state, user.login, created_at."""
+        query = urlencode({"q": f"repo:{owner_repo} is:pr {words} in:title,body", "per_page": 5})
+        return (self._request("GET", f"/search/issues?{query}") or {}).get("items") or []
+
+    def search_commits(self, owner_repo: str, words: str) -> list[dict]:
+        """The repo's commits on its default branch whose message has the words (at most 5): sha, commit.message,
+        commit.author.{name, date}, author.login."""
+        query = urlencode({"q": f"repo:{owner_repo} {words}", "per_page": 5})
+        return (self._request("GET", f"/search/commits?{query}") or {}).get("items") or []
+
+    # Reading a repo at a branch, tag or commit (without a checkout)
+
+    def ref_commit(self, owner_repo: str, ref: str) -> str | None:
+        """The commit a branch or tag of the repo points to (or the commit itself, given its 40 hex digits); None when
+        there is no such ref."""
+        if re.fullmatch(r"[0-9a-f]{40}", ref):
+            return ref
+        for kind in ("heads", "tags"):
+            try:
+                found = self._request("GET", f"/repos/{owner_repo}/git/ref/{kind}/{quote(ref, safe='/')}")
+            except HTTPError as e:
+                if e.status in (404, 409):
+                    continue
+                raise
+            if isinstance(found, dict) and (found.get("object") or {}).get("type") in ("commit", "tag"):
+                return self._commit_of(owner_repo, found["object"])
+        return None
+
+    def _commit_of(self, owner_repo: str, obj: dict) -> str:
+        """A tag object points at the commit; a branch (or a lightweight tag) is the commit."""
+        if obj["type"] == "tag":
+            obj = (self._request("GET", f"/repos/{owner_repo}/git/tags/{obj['sha']}") or {}).get("object") or obj
+        return obj["sha"]
+
+    def default_branch(self, owner_repo: str) -> str | None:
+        return (self.repo(owner_repo) or {}).get("default_branch")
+
+    def files(self, owner_repo: str, commit: str) -> tuple[list[dict], bool]:
+        """([{path, size}] of every file in the commit, whether GitHub cut the list short for a huge repo)."""
+        tree = self._request("GET", f"/repos/{owner_repo}/git/trees/{commit}?recursive=1") or {}
+        return ([{"path": e["path"], "size": e.get("size") or 0} for e in tree.get("tree") or [] if e.get("type") == "blob"],
+                bool(tree.get("truncated")))
+
+    def file_text(self, owner_repo: str, path: str, commit: str, max_bytes: int) -> str | None:
+        """One file of the commit as text; None when it is bigger than `max_bytes`, is not a file or is binary."""
+        found = self._request("GET", f"/repos/{owner_repo}/contents/{quote(path, safe='/')}?ref={commit}")
+        if not isinstance(found, dict) or found.get("encoding") != "base64" or (found.get("size") or 0) > max_bytes:
+            return None
+        data = base64.b64decode(found.get("content") or "")
+        return None if b"\0" in data else data.decode(errors="replace")
+
+    def search_code(self, owner_repo: str, words: str) -> list[str]:
+        """Paths of the repo's files (on its default branch) that have the words, best match first (at most 5)."""
+        query = urlencode({"q": f"{words} repo:{owner_repo}", "per_page": 5})
+        return [i["path"] for i in (self._request("GET", f"/search/code?{query}") or {}).get("items") or [] if i.get("path")]
 
     def delete_branch(self, owner_repo: str, branch: str) -> None:
         self._request("DELETE", f"/repos/{owner_repo}/git/refs/heads/{quote(branch, safe='')}")

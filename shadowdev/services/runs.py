@@ -6,6 +6,7 @@ from ..automation import rules
 from ..automation.pipeline import MAX_GROUP
 from ..clients.atlassian import AtlassianOAuth, jira_client
 from ..clients.rest import HTTPError
+from ..models.run import RETRYABLE
 from ..models.user import User
 from ..repositories.projects import ProjectRepository
 from ..repositories.runs import KEPT_RUNS, RunRepository
@@ -39,7 +40,8 @@ class RunService:
         return found
 
     def request(self, user: User, issue_keys: str, together: bool, project_id: str = "", note: str = "",
-                repos: list[str] = (), one_message: bool = False, sequence: bool = False, delay_minutes: str = "") -> None:
+                repos: list[str] = (), one_message: bool = False, sequence: bool = False, delay_minutes: str = "",
+                resume_from: int | None = None) -> None:
         """Queue one or more issues (`issue_keys`: separated by spaces, commas or semicolons, and
         ranges like MAR-1 to MAR-10): each on its own branch and PR (run in parallel), or all
         together on one branch with one PR per repo. Of a range, the issues that aren't the
@@ -54,7 +56,7 @@ class RunService:
         separately get one review request in Slack for all their PRs, per project, once the last
         has ended; else each run asks for its own. `sequence`: issues run separately run one after
         another, in the order given, each `delay_minutes` after the one before has ended; else in
-        parallel."""
+        parallel. `resume_from`: the failed run whose saved analysis a single run (or the one group) starts from."""
         try:
             keys, ranged = rules.parse_keys(issue_keys)
         except ValueError as e:
@@ -137,7 +139,7 @@ class RunService:
             if len({p.id for p in projects.values()}) > 1:
                 raise UserError("Issues fixed on one branch must all be in the same project.")
             refusal = self.queue.submit(projects[keys[0]], keys, user.id, note=note, repos=chosen[projects[keys[0]].id],
-                                        urgency=max(urgencies.get(k, 2) for k in keys))
+                                        urgency=max(urgencies.get(k, 2) for k in keys), resume_from=resume_from)
             if refusal:
                 raise UserError(f"Not queued: {refusal}.")
             return
@@ -150,12 +152,29 @@ class RunService:
                 [(projects[k], [k], notes[k], chosen[projects[k].id], batches.get(projects[k].id)) for k in keys], user.id, delay)
         else:
             refusals = [self.queue.submit(projects[k], [k], user.id, note=notes[k], repos=chosen[projects[k].id],
-                                          urgency=urgencies.get(k, 2),
-                                          batch=batches.get(projects[k].id)) for k in keys]
+                                          urgency=urgencies.get(k, 2), batch=batches.get(projects[k].id),
+                                          resume_from=resume_from) for k in keys]
         refused = [f"{k}: {r}" for k, r in zip(keys, refusals, strict=True) if r]
         if refused:
             queued = len(keys) - len(refused)
             raise UserError(("Queued the others. " if queued else "") + "Not queued: " + "; ".join(refused) + ".")
+
+    def retry(self, user: User, run_id: str, resume: bool = False) -> None:
+        """Queue a failed or stopped run of the developer's again, as they ran it: the same issues, project,
+        note and repos, checked again like any run (the issues must still be theirs). `resume`: starting from
+        the analysis the run kept, when it kept one that still fits, so Claude does not analyse again."""
+        run = self.runs.get(user.id, int(run_id)) if ID_RE.fullmatch(run_id) else None
+        if not run or run["status"] not in RETRYABLE or "#" in run["issue_key"] or not run["project_id"]:
+            raise UserError("Only a failed or stopped run of Jira issues can be retried, and only your own.")
+        project_id = run["project_id"]
+        project = self.projects.get(project_id)
+        if not project:
+            raise UserError("Its project was deleted.")
+        # No repos kept: Claude decided, which is every repo of the project ticked (rules.chosen_repos).
+        names = [name for name in run["repos"].split(",") if name] or [r.name for r in project.repos]
+        repos = [f"{project_id}:{name}" for name in names]
+        self.request(user, run["issue_key"], together=", " in run["issue_key"], project_id=str(project_id),
+                     note=run["note"], repos=repos, resume_from=run["id"] if resume and run["plan"] else None)
 
     def delete(self, user: User, run_ids: list[str]) -> None:
         """Remove finished runs from the developer's Recent runs. Queued and running ones are not

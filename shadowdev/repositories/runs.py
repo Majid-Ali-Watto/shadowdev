@@ -77,6 +77,24 @@ class RunRepository:
             conn.execute("UPDATE runs SET batch = NULL, prs = '' WHERE batch = ?", (batch,))
             return rows
 
+    def set_plan(self, run_id: int, plan: dict) -> None:
+        """The analysis the run put on its tickets, kept so that, if it fails later, a retry can resume from it."""
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("UPDATE runs SET plan = ? WHERE id = ?", (json.dumps(plan), run_id))
+
+    def plan_of(self, user_id: int, run_id: int, project_id: int, issue_key: str) -> dict | None:
+        """The analysis kept by the developer's own failed run `run_id` of exactly these issues in this
+        project; None for any other run, or one that kept none."""
+        with closing(self.db.connect()) as conn:
+            row = conn.execute("SELECT plan FROM runs WHERE id = ? AND user_id = ? AND project_id = ? AND issue_key = ? "
+                               "AND status = 'failed' AND plan != ''", (run_id, user_id, project_id, issue_key)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def set_accounts(self, run_id: int, accounts: str) -> None:
+        """The GitHub and Claude accounts the run works with (for the audit)."""
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("UPDATE runs SET accounts = ? WHERE id = ?", (accounts[:200], run_id))
+
     def set_message(self, run_id: int, message: str) -> None:
         """What a queued or running run waits for; "" when it no longer waits."""
         with closing(self.db.connect()) as conn, conn:
@@ -127,6 +145,24 @@ class RunRepository:
             return {row[0]: (row[1], row[2], row[3]) for row in conn.execute(
                 "SELECT status, COUNT(*), SUM(cost), SUM(seconds) FROM runs WHERE user_id = ? AND updated >= ? "
                 "GROUP BY status", (user_id, since))}
+
+    def statistics(self) -> tuple[dict[str, tuple[int, float, float]], float]:
+        """Of every developer's kept runs: per status (how many, their cost, their seconds), and when one was last
+        updated (0 without runs). Counts only: nothing of what a run was about."""
+        with closing(self.db.connect()) as conn:
+            by_status = {row[0]: (row[1], row[2] or 0.0, row[3] or 0.0) for row in conn.execute(
+                "SELECT status, COUNT(*), SUM(cost), SUM(seconds) FROM runs GROUP BY status")}
+            last = conn.execute("SELECT MAX(updated) FROM runs").fetchone()[0] or 0.0
+        return by_status, last
+
+    def audit(self, since: float = 0) -> list[sqlite3.Row]:
+        """Every developer's kept runs updated since `since`, oldest first, with the developer's name: what the
+        `audit` command writes. Not a run's log or note."""
+        with closing(self.db.connect()) as conn:
+            return conn.execute(
+                "SELECT r.id, r.updated, u.display_name AS developer, r.project, r.issue_key, r.status, r.message, "
+                "r.model, r.accounts, r.seconds, r.cost, r.turns FROM runs r JOIN users u ON u.id = r.user_id "
+                "WHERE r.updated >= ? ORDER BY r.id", (since,)).fetchall()
 
     def set_model(self, run_id: int, model: str) -> None:
         with closing(self.db.connect()) as conn, conn:

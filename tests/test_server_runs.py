@@ -12,6 +12,7 @@ from unittest import mock
 
 from shadowdev.automation import limits, pipeline, runlog
 from shadowdev.automation.agent import claude_config_dir
+from shadowdev.automation.cancel import Cancelled
 from shadowdev.automation.timing import Timings
 from shadowdev.clients.rest import HTTPError
 from shadowdev.models import settings as settings_model
@@ -599,6 +600,70 @@ class StopAndPauseTest(QueueEnv):
         self.assertEqual((ran, self.runs.recent(me)[0]["message"]), ([], "automation is paused"))
 
 
+class FailureAlertTest(QueueEnv):
+    """A run that fails is told to its developer, the way they chose; one they stopped, or that worked, is not."""
+
+    def setUp(self):
+        super().setUp()
+        self.slack = mock.Mock()
+        patcher = mock.patch.object(pipeline, "Slack", return_value=self.slack)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_one(self, process, uid, key="MAR-1"):
+        pool = self.pool(process)
+        self.assertIsNone(pool.submit(self.market, [key], uid))
+        self.wait_for(lambda: pool.load() == (0, 0) and self.runs.recent(uid)[0]["status"] not in ("queued", "running"))
+        return self.runs.recent(uid)[0]
+
+    def test_a_run_that_raises_or_fails_tells_its_developer_in_slack(self):
+        me = self.developer()
+        self.users.save_slack(me, "xoxp-1", "U1", "T1")
+
+        def crash(keys, project, actor, cfg, jira, github, **kw):
+            raise RuntimeError("your GitHub account cannot push to acme/fe")
+
+        run = self.run_one(crash, me)
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(run["accounts"], f"GitHub {ME}; Claude {ME}")  # the audit says which accounts it used
+        (user, text), _ = self.slack.post.call_args
+        self.assertEqual(user, "U1")
+        self.assertIn("in marketplace failed: your GitHub account cannot push to acme/fe", text)
+        self.assertIn("http://localhost:8080/?tab=recent", text)
+        self.assertIn(f"<{OFFICE.url}/browse/MAR-1|MAR-1>", text)  # the issue linked, in Slack's way
+        self.slack.post.reset_mock()
+        self.assertEqual(self.run_one(lambda *a, **kw: ("failed", "tests still failing after 1 attempts; nothing pushed"),
+                                      me, "MAR-2")["status"], "failed")
+        self.assertIn("tests still failing after 1 attempts", self.slack.post.call_args.args[1])
+
+    def test_a_run_that_worked_or_was_stopped_tells_nobody(self):
+        me = self.developer()
+        self.users.save_slack(me, "xoxp-1", "U1", "T1")
+        self.assertEqual(self.run_one(lambda *a, **kw: ("done", "ok"), me)["status"], "done")
+
+        def stopped(keys, project, actor, cfg, jira, github, **kw):
+            raise Cancelled()
+
+        self.assertEqual(self.run_one(stopped, me, "MAR-2")["status"], "stopped")
+        self.assertEqual(self.run_one(lambda *a, **kw: ("question", "needs you"), me, "MAR-3")["status"], "question")
+        self.slack.post.assert_not_called()
+
+    def test_a_developer_who_chose_not_to_be_told_is_not(self):
+        sara = add_developer(self.users, "acc-sara")
+        self.developer()  # creates the project
+        join(self.users, sara, self.market, "acc-sara", settings=Settings(notify_failures="none"))
+        self.users.save_slack(sara, "xoxp-2", "U2", "T1")
+        self.assertEqual(self.run_one(lambda *a, **kw: ("failed", "x"), sara)["status"], "failed")
+        self.slack.post.assert_not_called()
+
+    def test_a_failure_that_cannot_be_told_does_not_change_how_the_run_ended(self):
+        me = self.developer()
+        self.users.save_slack(me, "xoxp-1", "U1", "T1")
+        self.slack.post.side_effect = HTTPError("Slack POST … -> 500", 500)
+        with self.assertLogs("shadowdev", "WARNING"):
+            self.assertEqual(self.run_one(lambda *a, **kw: ("failed", "x"), me)["status"], "failed")
+
+
 class ShutdownTest(QueueEnv):
     def test_stopping_lets_runs_finish_and_leaves_the_queued_ones_for_the_next_start(self):
         me = self.developer()
@@ -836,6 +901,53 @@ class RunsWebTest(WebTest):
         finished = self.request("GET", "/")[2]
         self.assertNotIn(f'<input type="hidden" name="run_id" value="{run_id}">', finished)  # finished: no Stop button
         self.assertIn(f'name="run_id" value="{run_id}" form="delete-runs"', finished)  # but it can be selected for deletion
+
+    def test_a_failed_run_is_retried_or_resumed_as_it_was_run(self):
+        self.sign_in()
+        csrf = self.csrf()
+        uid = self.me().id
+        market = add_project(self.projects, uid, "marketplace", ["MAR"])
+        self.users.save_github(uid, ME, "gh", ME, ME, f"{ME}@x")
+        self.users.save_claude(uid, ME, "sk-ant-oat01-x", f"key-{ME}")
+        join(self.users, uid, market, ME)
+        retry = lambda run, **form: self.request("POST", "/runs/retry", {"csrf": csrf, "run_id": str(run), **form})
+        run_id = self.runs.add("MAR-1", uid, market.id, "marketplace", "Only the API.", "fe")
+        self.assertIn("Only a failed or stopped run", retry(run_id)[2])  # still queued
+        self.runs.update(run_id, "failed", "tests still failing")
+        page = self.request("GET", "/")[2]
+        self.assertIn('action="/runs/retry"', page)
+        self.assertNotIn('name="from" value="analysis"', page)  # it kept no analysis: nothing to resume from
+        # Again with the same issue, note and repos, checked again like any run.
+        self.assertEqual(retry(run_id)[1], "/?ok=retried")
+        self.assertEqual(self.queued, [("marketplace", ["MAR-1"], uid, "Only the API.")])
+        self.assertEqual((list(self.options[-1]["repos"]), self.options[-1]["resume_from"]), (["fe"], None))
+        # One that kept its analysis can resume from it.
+        self.runs.set_plan(run_id, {"repos": ["fe"], "issues": []})
+        self.assertIn('name="from" value="analysis"', self.request("GET", "/")[2])
+        self.assertEqual(retry(run_id, **{"from": "analysis"})[1], "/?ok=retried")
+        self.assertEqual(self.options[-1]["resume_from"], run_id)
+        self.assertIsNone(self.options[-1].get("batch"))
+        # Issues run together are retried together.
+        together = self.runs.add("MAR-2, MAR-3", uid, market.id, "marketplace")
+        self.runs.update(together, "stopped", "stopped")
+        self.assertEqual(retry(together)[1], "/?ok=retried")
+        self.assertEqual(self.queued[-1], ("marketplace", ["MAR-2", "MAR-3"], uid))
+        # Only a finished run of the developer's own Jira issues, still assigned to them.
+        done = self.runs.add("MAR-4", uid, market.id, "marketplace")
+        self.runs.update(done, "done", "ok")
+        pull = self.runs.add("acme/fe#12", uid, market.id, "marketplace")
+        self.runs.update(pull, "failed", "x")
+        sara = add_developer(self.users, "acc-sara")
+        theirs = self.runs.add("MAR-5", sara, market.id, "marketplace")
+        self.runs.update(theirs, "failed", "x")
+        reassigned = self.runs.add("MAR-9", uid, market.id, "marketplace")
+        self.runs.update(reassigned, "failed", "x")
+        queued = len(self.queued)
+        for other in (done, pull, theirs, 999):
+            self.assertIn("Only a failed or stopped run", retry(other)[2], other)
+        self.assertIn("Only a failed or stopped run", retry("x")[2])
+        self.assertIn("MAR-9 is not assigned to you", retry(reassigned)[2])
+        self.assertEqual(len(self.queued), queued)
 
     def test_recent_runs_are_searched_filtered_and_paged_by_the_address(self):
         self.sign_in()

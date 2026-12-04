@@ -9,10 +9,11 @@ from .projects import webhook_help
 
 
 def project_page(cfg: Config, user: User, form: dict, project: Project | None, secret: str | None, csrf: str,
-                 nonce: str, theme: str = "", error: str = "", statuses: list[str] = (), needs: int = 0) -> str:
+                 nonce: str, theme: str = "", error: str = "", statuses: list[str] = (), needs: int = 0,
+                 admin: bool = False) -> str:
     """Add a project (project None) or edit one the developer owns, in the frame of the developer's
     page, as part of its Projects. `form`: the values to show. `statuses`: those of its Jira projects,
-    suggested in the status fields. `needs`: what needs the developer, on the sidebar's Overview."""
+    suggested in the status fields. `needs`: what needs the developer, on the sidebar's Overview. `admin`: User.is_admin."""
     hidden = csrf_field(csrf)
     v = lambda k: esc(form.get(k) or "")
     # Ticked unless the form was sent (or is a saved project's) with the box unticked.
@@ -94,7 +95,7 @@ def project_page(cfg: Config, user: User, form: dict, project: Project | None, s
 {f'<section class="card">{webhook_help(project, secret, cfg, section=True)}</section>' if project and secret else ""}
 {_delete_card(project, hidden) if project else ""}
 <template id="repo-template">{_repo_fields({})}</template>"""
-    side = sidebar(user, hidden, "projects", needs, tabs=False)
+    side = sidebar(user, hidden, "projects", needs, tabs=False, admin=admin)
     return page(f"{title} · ShadowDev", shell(side, content) + app_scripts(nonce), theme, app=True)
 
 

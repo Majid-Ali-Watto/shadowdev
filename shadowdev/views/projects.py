@@ -193,7 +193,9 @@ def _settings_fields(settings: Settings, project: Project, mail: bool = False,
     tell = (choice("notify_decisions", "Decisions a run needs from you", "A costly technical choice the code can't "
                    "settle (with Ask me technical questions on). The run waits for your answer.", NOTIFY_LABELS)
             + choice("notify_missing", "Tickets not complete yet", "Tickets the status rules hold, and what each misses.",
-                     NOTIFY_LABELS))
+                     NOTIFY_LABELS)
+            + choice("notify_failures", "Runs that failed", "A run that ended in failure, with why. Runs you stop yourself "
+                     "are not reported.", NOTIFY_LABELS))
     missing = [w for w, ok in (("Slack is not connected: connect it on the Accounts tab", slack),
                                ("this server sends no email: its .env needs SMTP_HOST", mail)) if not ok]
     note = "; ".join(missing)

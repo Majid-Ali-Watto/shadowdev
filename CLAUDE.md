@@ -49,6 +49,18 @@ app.py builds everything (build_app); server.py dispatches to routes.ROUTES[(met
 - **routes/** do HTTP only: read the request, call one service, respond. Signed-in POST routes
   must be wrapped in `request.form_action` (Origin, session, CSRF). Page actions use
   `settings.action(notice_key, fn)`, so a `UserError` re-renders the page with its message.
+- **Slack commands** (`services/slack_commands.py`, a developer's messages to themselves, off unless `Limits.slack_commands`):
+  only the developer's own messages that start with the trigger count; the issue keys and PR links acted on are read
+  from the message by regex, never from Claude (`automation/assistant.py`, text only, no tools); every command is
+  acknowledged with the same fixed line, `ACK` ("🕵️ ShadowDeving... ⚡": in their own conversation, the one thing posted that names
+  ShadowDev; replies in a thread it answered count without the trigger; what ShadowDev
+  posts there is told apart by `ACK`, `OWN_STARTS` (keep in step with `review_pr`'s `say` lines) and the recorded
+  answers' timestamps), answered briefly, and recorded in the `CommandLog` (a new kind of
+  command is a `kind` there). Claude never acts: it only names an action (work, review, move, ask) and its status or
+  search words; ShadowDev validates and does it (a move: assigned to them, a transition Jira lists; a search: words
+  reduced to `[\w.-]`, their own projects and repos; code: `services/code_facts.py`, a few files at a ref of their repos
+  through GitHub, never `SECRET_FILE_RE` files, secret-looking lines hidden). Replies never name a tool, and go through
+  `services/slack_text.pretty` (escape first, then bullets, bold and links, done by code, never by asking Claude for more).
 - **services/** hold the rules. They take plain values (never a form or headers) and raise
   `services.errors.UserError` for anything the developer should see. Other exceptions are bugs.
 - **repositories/** hold all SQL. One `Database` (connections, schema, versions, Fernet), and
@@ -110,7 +122,9 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
     encrypted column is added to `database.ENCRYPTED`, or `rotate` would leave it under the old key.
   - Copies of the database (`Database.backup`, the v1 one) are deleted by `forget_copies` whenever a
     developer or a Jira account is removed, and when the key is rotated.
-  - A run's log and the activity list are shown only to their own developer. Activity never holds a
+  - A run's log, the activity list and the Slack command history (`repositories/command_log.py`: clipped text, the
+    latest 100 per developer, shown as escaped text on the Slack commands tab) are shown only to their own developer.
+    The metrics (`/metrics`, the admins' tab) hold counts of them only. Activity never holds a
     secret or Jira account data; run logs are deleted when one of the developer's Jira accounts goes.
   - Routes anyone can call without signing in are rate limited (each `Route` in `routes.ROUTES` gives its `limit`; `routes.LIMITS` is derived from them).
   - Every HTML value goes through `views.components.esc`. Notices are fixed strings looked up by key.
@@ -178,7 +192,7 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
   `services.privacy.{report_accounts, access_token}`, `services.poller.jira_client`, `services.releases.{jira_client, Slack}`,
   `automation.pipeline.{ClaudeSession, Slack, send_mail}` (emails from releases too), `automation.review.{ClaudeSession, Slack}`,
   `services.reviews.{GitHub, Slack, address_review, fix_ci, fix_conflicts, review_pr}`, `services.notifications.Slack`,
-  `services.outbox.{GitHub, jira_client, Slack}`.
+  `services.outbox.{GitHub, jira_client, Slack}`, `services.slack_commands.{Slack, assistant, jira_client, GitHub}`.
 - `verify.BASELINES` caches baseline results across runs, and across restarts in the database once
   `build_app` hands it `repositories/baselines.py` (results only, never output); tests clear it,
   store and all, in `setUp`. Tests that

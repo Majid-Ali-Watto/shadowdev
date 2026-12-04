@@ -1,4 +1,5 @@
 """The pages themselves: themes, origins, bad requests, rate limits, health, Features and Overview."""
+import dataclasses
 import socket
 import tempfile
 import time
@@ -71,7 +72,7 @@ class RouteTableTest(unittest.TestCase):
     def test_the_routes_anyone_can_call_without_signing_in_are_known_and_limited(self):
         anonymous = {key for key, route in ROUTES.items() if route.anonymous}
         self.assertEqual(anonymous, {("GET", "/"), ("GET", "/login/jira"), ("GET", "/oauth/jira/callback"),
-                                     ("POST", "/webhook"), ("GET", "/health")})
+                                     ("POST", "/webhook"), ("GET", "/health"), ("GET", "/metrics")})
         for key in anonymous:
             self.assertIsNotNone(ROUTES[key].limit, f"{key} is open to anyone and has no limit")
 
@@ -246,6 +247,84 @@ class PagesWebTest(WebTest):
 
     def test_health_says_only_ok(self):
         self.assertEqual(self.request("GET", "/health"), (200, None, '{"status": "ok"}'))
+
+    def test_metrics_need_the_token_and_hold_counts_only(self):
+        self.assertEqual(self.request("GET", "/metrics"), (404, None, '{"status": "not found"}'))  # no METRICS_TOKEN: no page
+        token = "t" * 32
+        self.app.cfg = dataclasses.replace(self.app.cfg, metrics_token=token)
+        self.pool.load.return_value = (0, 0)
+        for given in (None, "Bearer wrong", "Bearer " + "t" * 31, token):
+            headers = {"Authorization": given} if given else {}
+            self.assertEqual(self.request("GET", "/metrics", headers=headers)[::2],
+                             (401, '{"status": "unauthorized"}'), given)
+        uid = self.developer()
+        done, failed = (self.runs.add(key, uid, self.market.id, "marketplace") for key in ("MAR-1 secret", "MAR-2"))
+        self.runs.update(done, "done", "opened https://github.com/acme/secret/pull/1")
+        self.runs.set_record(done, 90.0, 1.25, 4, "log")
+        self.runs.update(failed, "failed", "boom")
+        said = self.app.command_log.add(uid, "1.0", "question", "what is secret about")
+        self.app.command_log.finish(said, "question", "done", "the secret login redirect")
+        status, _, text = self.request("GET", "/metrics", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(status, 200)
+        self.assertTrue(self.headers["Content-Type"].startswith("text/plain"))
+        for line in ('shadowdev_up 1', 'shadowdev_runs{status="done"} 1', 'shadowdev_runs{status="failed"} 1',
+                     'shadowdev_runs_cost_dollars{status="done"} 1.25', 'shadowdev_runs_seconds{status="done"} 90',
+                     'shadowdev_runs_working 0', 'shadowdev_runs_waiting 0',
+                     'shadowdev_slack_commands{kind="question",status="done"} 1'):
+            self.assertIn(line + "\n", text)
+        self.assertNotIn("secret", text)  # no issue, project, developer or message
+        self.assertNotIn("marketplace", text)
+
+    def test_the_metrics_tab_is_only_for_admins_and_holds_counts_only(self):
+        self.pool.load.return_value = (2, 3)
+        self.sign_in()
+        uid = self.me().id
+        market = add_project(self.projects, uid, "marketplace", ["MAR"])
+        done = self.runs.add("MAR-1 secret", uid, market.id, "marketplace")
+        self.runs.update(done, "done", "opened https://github.com/acme/secret/pull/1")
+        self.runs.set_record(done, 5400.0, 1.25, 4, "log")
+        said = self.app.command_log.add(uid, "1.0", "work", "work on hidden words")
+        self.app.command_log.finish(said, "work", "refused", "not yours")
+        page = self.request("GET", "/?tab=metrics")[2]  # not an admin: no tab, no numbers, and the first tab opens
+        self.assertNotIn('data-tab="metrics"', page)
+        self.assertNotIn('id="panel-metrics"', page)
+        self.assertNotIn("Runs by status", page)
+        for admins in ((), ("someone@example.com",)):
+            self.app.cfg = dataclasses.replace(self.app.cfg, admin_emails=admins)
+            self.assertNotIn('data-tab="metrics"', self.request("GET", "/")[2])
+        self.app.cfg = dataclasses.replace(self.app.cfg, admin_emails=("majid@example.com",))
+        page = self.request("GET", "/?tab=metrics")[2]
+        self.assertIn('data-tab="metrics" aria-selected="true"', page)
+        panel = page.split('id="panel-metrics"')[1].split('id="panel-features"')[0]
+        for text in ("Runs by status", "$1.25", "1h 30m", '<span class="badge done">done</span>', ">2</div>", "3 waiting",
+                     "Set <code>METRICS_TOKEN</code>", "<td>work</td>", '<span class="badge refused">refused</span>'):
+            self.assertIn(text, panel)
+        self.assertNotIn("hidden words", panel)
+        self.assertNotIn("not yours", panel)
+        self.assertNotIn("secret", panel)  # no issue, project or message
+        self.assertNotIn("marketplace", panel)
+        self.app.cfg = dataclasses.replace(self.app.cfg, metrics_token="t" * 32)
+        self.assertIn("from <code>GET /metrics</code>", self.request("GET", "/?tab=metrics")[2])
+
+    def test_the_slack_commands_tab_shows_only_the_developers_own_messages_as_text(self):
+        self.sign_in()
+        uid = self.me().id
+        other = add_developer(self.app.users, "other")
+        log = self.app.command_log
+        mine = log.add(uid, "1.0", "work", "work on <b>MAR-1</b>")
+        log.finish(mine, "work", "refused", "MAR-1 is not assigned to you.")
+        log.finish(log.add(uid, "2.0", "question", "what is MAR-2?"), "question", "done", "About the login.")
+        log.add(uid, "3.0", "review", "review it")  # still being worked on
+        log.finish(log.add(other, "1.0", "work", "someone else's"), "work", "done", "Queued MAR-9.")
+        page = self.request("GET", "/?tab=commands")[2]
+        self.assertIn('data-tab="commands" aria-selected="true"', page)
+        panel = page.split('id="panel-commands"')[1].split('id="panel-projects"')[0]
+        for text in ("work on &lt;b&gt;MAR-1&lt;/b&gt;", "MAR-1 is not assigned to you.", "About the login.",
+                     '<span class="badge refused">refused</span>', '<span class="badge working">working</span>'):
+            self.assertIn(text, panel)
+        self.assertNotIn("<b>MAR-1</b>", panel)
+        self.assertNotIn("someone else", panel)
+        self.assertNotIn("Queued MAR-9", panel)
 
     def test_sign_in_and_webhook_are_rate_limited_per_client(self):
         for _ in range(30):

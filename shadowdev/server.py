@@ -141,6 +141,7 @@ def serve(cfg: Config) -> None:
     app.privacy.start()  # Atlassian's personal data reporting
     app.watcher.start()  # review comments on its PRs, and review requests in Slack
     app.poller.start()  # Jira, for the developers who turned polling on in Settings
+    app.commands.start()  # Slack messages to themselves, for the developers who turned commands on in Settings
     app.releases.start()  # finished tickets moved by their projects' status rules, for those who switched it on
     app.outbox.start()  # PRs and Slack replies that waited for their developers' working hours
     log.info("Jira sites: %s", ", ".join(cfg.jira_sites))

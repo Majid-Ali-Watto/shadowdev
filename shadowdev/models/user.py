@@ -147,6 +147,11 @@ class User:
         """Every Jira site any of the developer's Jira accounts can reach, by cloud ID."""
         return {s.cloud_id: s for a in self.jira_accounts for s in a.sites}
 
+    def is_admin(self, admin_emails: tuple[str, ...]) -> bool:
+        """Whether one of the developer's Jira accounts has an email of `admin_emails` (lower case): Atlassian
+        has verified it, which is what the server trusts."""
+        return any(a.email.lower() in admin_emails for a in self.jira_accounts if a.email)
+
     def actor(self, project_id: int) -> Actor | None:
         """The run identity for a project: None unless joined with a GitHub and a Claude account."""
         sub = self.subscriptions.get(project_id)

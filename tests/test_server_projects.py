@@ -254,7 +254,7 @@ class ProjectsWebTest(WebTest):
             **join_form(side, gh["personal"], cl["personal"]), **chosen, "set:parallel_runs": "50"})[2])
         # Each kind of message is told its own way, and the page says what is not set up for it.
         page = self.request("GET", "/")[2]
-        for kind in ("notify_decisions", "notify_missing"):
+        for kind in ("notify_decisions", "notify_missing", "notify_failures"):
             self.assertIn(f'name="set:{kind}"', page)
         self.assertIn('<option value="both">Slack and email</option>', page)
         self.assertIn("Everything is on this page too. This server sends no email: its .env needs SMTP_HOST.", page)

@@ -25,6 +25,7 @@ ShadowDev/
 │   │   ├── projects.py    projects: Jira site and keys, repos, workflow, webhook secret
 │   │   ├── sessions.py    web sessions (hashed)
 │   │   ├── runs.py        run history shown on the page (with each run's log and cost), accepted webhook events
+│   │   ├── command_log.py  the Slack commands of each developer and how each ended (Slack commands tab, metrics)
 │   │   ├── held.py        PRs, Slack replies and Jira/GitHub comments waiting for their developer's working hours
 │   │   ├── reviews.py     PRs in review: the ones ShadowDev opened (and how they ended), and the ones asked for in Slack
 │   │   └── baselines.py   baseline test results kept across restarts (automation/verify.Baselines)
@@ -41,7 +42,10 @@ ShadowDev/
 │   │   ├── releases.py    move complete tickets by the project's status rules, tell the developer in Slack what others miss
 │   │   ├── outbox.py      once a developer's working hours begin: open the PRs, post the replies and comments that waited
 │   │   ├── reviews.py     at each developer's interval: review comments and CI on its PRs (GitHub), review requests (Slack)
-│   │   └── review_requests.py  what a Slack message asks: who is asked to review which PRs (pure parsing, no I/O)
+│   │   ├── review_requests.py  what a Slack message asks: who is asked to review which PRs (pure parsing, no I/O)
+│   │   ├── code_facts.py  what a repo's files say at a branch, for a Slack answer (read only, secrets never read)
+│   │   ├── slack_commands.py  what a developer writes to themselves in Slack: work, moves, reviews and questions, polled
+│   │   └── slack_text.py  a reply as a Slack message: escaped, bullets, bold, issue and PR links (pure, no tokens spent)
 │   ├── routes/            HTTP only: parse the request, call a service, respond
 │   │   ├── request.py     Request helpers, security headers, the signed-in form guard
 │   │   ├── ratelimit.py   requests per client and minute, on the routes open to anyone
@@ -60,6 +64,7 @@ ShadowDev/
 │   │   ├── accounts.py    Accounts tab: Jira, GitHub, Claude, Slack
 │   │   ├── settings.py    Settings tab: timing and limits, pause, delete account
 │   │   ├── activity.py    Activity tab: sign-ins and changes to the account, by pages
+│   │   ├── commands.py    Slack commands tab: the developer's messages to themselves and how each ended
 │   │   ├── features.py    Features tab: what ShadowDev does (FEATURES.md, alike)
 │   │   ├── project_editor.py  add or edit a project (part of Projects, in the same frame)
 │   │   ├── auth.py        sign in, connecting another Jira account
@@ -74,6 +79,7 @@ ShadowDev/
 │       ├── guidance.py    the instruction files each repo keeps for AI tools
 │       ├── verify.py      sandboxed setup/test commands, JUnit results, base-branch baselines
 │       ├── agent.py       headless Claude Code session, as the developer
+│       ├── assistant.py   Claude reading a Slack message to themselves: what it asks for, and the answer (text only, no tools)
 │       ├── limits.py      the Claude account's usage limits: holding runs, waiting for a reset
 │       ├── rules.py       release branches, fix versions, urgency by Jira priority
 │       ├── gitops.py      git as the developer: list branches, clone, commit, push (each command names its git dir, kept outside the sandbox)

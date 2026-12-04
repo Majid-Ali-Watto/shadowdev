@@ -355,7 +355,7 @@ def review_pr(repo: Repo, number: int, thread: tuple[str, str], project: Project
     timings = Timings(label)
     outcome = "failed"
 
-    def say(text: str) -> None:
+    def say(text: str) -> None:  # starts with one of services.slack_commands.OWN_STARTS: not read as the developer's own words
         if not actor.settings.at_work(time.time()):  # outside working hours only the reactions say how it went
             log.info("%s: outside working hours: not answering in the Slack thread", label)
             return

@@ -1277,6 +1277,24 @@ Thanks"""))
         self.assertNotIn('repo="docs"', analysis)  # it keeps none
         self.assertIn("keep to the repository instructions you read", FakeClaude.instances[0].prompts[1][0])
 
+    def test_a_run_resumes_from_the_analysis_an_earlier_run_kept(self):
+        kept = []
+        self.assertEqual(self.run_pipeline([WRONG_FIX] * 9, on_analysis=kept.append)[0], "failed")  # tests keep failing
+        self.assertEqual(len(kept), 1)  # kept once it was on the ticket
+        analyses = lambda: sum("find the root cause in the code" in p for c in FakeClaude.instances for p, _ in c.prompts)
+        self.assertEqual(analyses(), 1)
+        resumed = []
+        self.assertEqual(self.run_pipeline([RIGHT_FIX], saved=kept[0], on_analysis=resumed.append)[0], "done")
+        self.assertEqual(analyses(), 1)  # Claude did not analyse again
+        self.assertEqual(resumed, kept)  # and a run that fails now can resume again
+        self.assertEqual(len([c for c in self.jira.comment.call_args_list if "Root cause" in c.args[1]]), 1)  # on the ticket once
+        self.assertIn("add() subtracts instead of adding (PROJ-1)", self.github.create_pr.call_args.kwargs["body"])
+        # One that does not name this run's issues is not used.
+        with self.assertLogs("shadowdev", "WARNING") as logs:
+            self.assertEqual(self.run_pipeline([RIGHT_FIX], keys=("PROJ-2",), saved=kept[0])[0], "done")
+        self.assertIn("can't be used", "\n".join(logs.output))
+        self.assertEqual(analyses(), 2)
+
     def test_nothing_posted_anywhere_names_a_tool(self):
         """Jira comments, PRs, PR comments, reviews, review replies, Slack messages and commits all read as the
         developer's own."""

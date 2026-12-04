@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from ..automation import limits, runlog
 from ..automation.agent import claude_config_dir
 from ..automation.cancel import Cancelled, CancelToken
-from ..automation.pipeline import ask_for_review, ask_for_reviews, process_issues
+from ..automation.pipeline import ask_for_review, ask_for_reviews, notify_developer, process_issues
 from ..automation.timing import END, duration
 from ..clients.atlassian import AtlassianOAuth, jira_client
 from ..clients.github import GitHub
@@ -34,6 +34,7 @@ log = logging.getLogger("shadowdev")
 
 MAX_JOBS_PER_PROJECT = 10  # of one developer in one project, queued or running
 MAX_WORKERS = 20  # runs at the same time, of all developers: what one machine can take
+MAX_TOLD_CHARS = 200  # of a failed run's message, in what the developer is told
 STOP_SECONDS = 10  # what a run being stopped at shutdown gets to end and record that
 
 
@@ -49,7 +50,8 @@ class Job:
     change (none: Claude decides). `batch`: the runs started with this one, whose PRs get one review
     request once the last of them has ended. `follows`: the run this one starts after, `delay` seconds
     after it has ended. `urgency`: by the issue's Jira priority (rules.urgency). `run_id`: an existing
-    queued run, resumed after a restart."""
+    queued run, resumed after a restart. `resume_from`: the failed run whose saved analysis this one starts
+    from, when it still fits (a retry that resumes); a restart forgets it, and the run analyses afresh."""
     project: Project
     keys: tuple[str, ...]
     user_id: int
@@ -64,6 +66,7 @@ class Job:
     delay: float = 0
     urgency: int = 2
     run_id: int | None = None
+    resume_from: int | None = None
 
 
 def _pending_of(job: Job) -> set[tuple[str, str]]:
@@ -119,13 +122,13 @@ class RunQueue:
     def submit(self, project: Project, keys: list[str], user_id: int, run_id: int | None = None,
                note: str = "", automatic: bool = False, work=None, after=None, claude: bool = True,
                repos: tuple[str, ...] = (), batch: int | None = None, follows: int | None = None,
-               delay: float = 0, never_run: bool = False, urgency: int = 2) -> str | None:
+               delay: float = 0, never_run: bool = False, urgency: int = 2, resume_from: int | None = None) -> str | None:
         """Queue the issues as one job (see Job). Returns why not, or None when queued; see queue().
         `never_run`: only when the developer never ran these issues before."""
         if never_run and any(self.runs.last_status(user_id, project.id, k) for k in keys):
             return "already run before"
         job = Job(project, tuple(keys), user_id, note, automatic, work, after, claude, tuple(repos), batch, follows,
-                  delay, urgency, run_id)
+                  delay, urgency, run_id, resume_from)
         return self.queue(job)[0]
 
     def submit_sequence(self, items: list[tuple[Project, list[str], str, tuple[str, ...], int | None]], user_id: int,
@@ -307,6 +310,11 @@ class RunQueue:
         settings = self.users.subscriptions.settings(user_id, project_id)
         return settings.max_runs, settings.rank
 
+    def load(self) -> tuple[int, int]:
+        """(runs a worker is on, runs queued or waiting for their turn) now."""
+        with self._lock:
+            return self._working, len(self._jobs) - self._working
+
     def limits_changed(self) -> None:
         """A developer changed their limits, or a project's runs at the same time or priority:
         runs waiting for a free slot of theirs look again."""
@@ -435,6 +443,7 @@ class RunQueue:
             actor = actor.with_claude(claude_key)
             log.info("%s: its Claude account is at its limit; working with %s", label, actor.claude.label)
         self.runs.update(run_id, "running")
+        self.runs.set_accounts(run_id, f"GitHub {actor.github.login}; Claude {actor.claude.label}")
         jira = jira_client(self.oauth, self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
         github = GitHub(actor.github.token)
         if self.held:  # comments on tickets and PRs, as people read them, wait for the developer's working hours
@@ -458,9 +467,14 @@ class RunQueue:
                                                  asked=asked, on_questions=lambda q: self.runs.set_questions(run_id, q),
                                                  only=tuple(r for r in job.repos if project.repo(r)), announce=announce,
                                                  hold=(lambda publication: self.held.hold_publication(
-                                                     user_id, project_id, run_id, job.batch, publication)) if self.held else None)
+                                                     user_id, project_id, run_id, job.batch, publication)) if self.held else None,
+                                                 saved=self.runs.plan_of(user_id, job.resume_from, project_id, ", ".join(job.keys))
+                                                 if job.resume_from else None,
+                                                 on_analysis=lambda result: self.runs.set_plan(run_id, result))
             log.info("%s: %s: %s", label, status, message)
             self.runs.update(run_id, status, message)
+            if status == "failed":
+                self._tell_failed(job, project, actor, message)
         except Cancelled:
             log.info("%s: stopped; nothing more was pushed or written to Jira", label)
             self.runs.update(run_id, "stopped", "stopped: nothing more was pushed or written to Jira; "
@@ -468,8 +482,21 @@ class RunQueue:
         except Exception as e:
             log.exception("%s: pipeline failed", label)
             self.runs.update(run_id, "failed", str(e))
+            self._tell_failed(job, project, actor, str(e))
             for key in job.keys if not job.work and actor.settings.jira_comments else ():
                 try:
                     jira.comment(key, NOT_FINISHED)  # the reason is under Recent runs, on the developer's page
                 except Exception:
                     log.exception("%s: could not report failure to Jira", key)
+
+    def _tell_failed(self, job: Job, project: Project, actor, message: str) -> None:
+        """Tell the developer, the ways they chose (Settings.notify_failures), that their run failed and why.
+        Direct messages are never held for working hours. Never raises: the run's end is recorded already."""
+        label = ", ".join(job.keys)
+        text = (f"{label} in {project.name} failed: {' '.join(message.split())[:MAX_TOLD_CHARS]}\n"
+                f"Log and Retry: {self.cfg.public_url}/?tab=recent")
+        try:
+            notify_developer(actor, self.cfg, "failures", f"{label}: the run failed", text, label, project.site_url,
+                             () if job.work else job.keys)
+        except Exception:
+            log.exception("%s: could not tell the developer the run failed", label)

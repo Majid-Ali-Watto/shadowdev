@@ -56,6 +56,7 @@ class Settings:
     # messages (when they connected Slack), by email (to User.email_for), both, or neither (only their page).
     notify_decisions: str = "slack"  # a run's technical questions for them (ask_developer)
     notify_missing: str = "slack"  # tickets the status rules hold, and what they miss
+    notify_failures: str = "slack"  # a run that failed (not one they stopped)
     notify_address: str = ""  # the address they typed for this project; empty: one of their accounts'
     # Runs: this project's own share of the developer's runs at the same time (Limits.max_parallel_runs).
     parallel_runs: str = "5"  # of this project's runs at the same time; more wait their turn
@@ -177,7 +178,7 @@ class Settings:
         return self.fix_review_comments or self.fix_ci or self.fix_conflicts or self.remind_reviewers
 
     def tells(self, kind: str, way: str) -> bool:
-        """Whether the developer is told `kind` ("decisions", "missing") that `way` ("slack", "email")."""
+        """Whether the developer is told `kind` ("decisions", "missing", "failures") that `way` ("slack", "email")."""
         return getattr(self, f"notify_{kind}") in (way, "both")
 
     @property
@@ -192,7 +193,8 @@ class Settings:
 
 CHOICES = {"model": MODEL_CHOICES, "publish": PUBLISH_CHOICES, "release_hours": RELEASE_HOURS_CHOICES,
            "parallel_runs": PARALLEL_RUNS_CHOICES, "priority": PRIORITY_CHOICES,
-           "remind_hours": REMIND_HOURS_CHOICES, "notify_decisions": NOTIFY_CHOICES, "notify_missing": NOTIFY_CHOICES}
+           "remind_hours": REMIND_HOURS_CHOICES, "notify_decisions": NOTIFY_CHOICES, "notify_missing": NOTIFY_CHOICES,
+           "notify_failures": NOTIFY_CHOICES}
 
 
 def sprints(fields: dict) -> list[dict]:
