@@ -326,6 +326,38 @@ class PagesWebTest(WebTest):
         self.assertNotIn("someone else", panel)
         self.assertNotIn("Queued MAR-9", panel)
 
+    def test_the_slack_commands_tab_searches_filters_and_pages_only_the_developers_own(self):
+        self.sign_in()
+        uid = self.me().id
+        other = add_developer(self.app.users, "other")
+        log = self.app.command_log
+        for n in range(25):
+            log.finish(log.add(uid, f"{n}.0", "question", f"question number {n}"), "question", "done", f"answer {n}")
+        log.finish(log.add(uid, "30.0", "work", "work on MAR-1"), "work", "refused", "not assigned to you")
+        log.finish(log.add(other, "1.0", "work", "work on question of another"), "work", "done", "x")
+
+        def panel(query: str) -> str:
+            return self.request("GET", "/?tab=commands" + query)[2].split('id="panel-commands"')[1].split('id="panel-projects"')[0]
+        first = panel("")
+        self.assertIn("1–20 of 26 commands", first)
+        self.assertIn("Page 1 of 2", first)
+        self.assertIn("work on MAR-1", first)  # newest first
+        self.assertNotIn("question number 0<", first)
+        second = panel("&cpage=2")
+        self.assertIn("21–26 of 26 commands", second)
+        self.assertIn("question number 0<", second)
+        self.assertIn("Page 2 of 2", panel("&cpage=99"))  # past the last gives the last
+        self.assertIn("1–1 of 1 command", panel("&cq=number+7"))  # a search in what was written
+        self.assertIn("1–1 of 1 command", panel("&cq=answer+12"))  # and in the answers
+        self.assertIn("No commands match", panel("&cq=another"))  # never another developer's
+        filtered = panel("&cstatus=refused&ckind=work")
+        self.assertIn("1–1 of 1 command", filtered)
+        self.assertIn("not assigned to you", filtered)
+        self.assertIn("Remove filter Status: Refused", filtered)
+        self.assertIn("No commands match", panel("&cstatus=refused&ckind=question"))
+        self.assertIn("1–20 of 26 commands", panel("&cstatus=bogus&ckind=bogus&cpage=x"))  # unknown values are left out
+        self.assertIn("No commands match", panel("&cq=%25"))  # % is text, not a wildcard
+
     def test_sign_in_and_webhook_are_rate_limited_per_client(self):
         for _ in range(30):
             self.assertEqual(self.request("GET", "/login/jira")[0], 303)

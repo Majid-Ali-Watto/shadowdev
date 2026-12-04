@@ -459,6 +459,13 @@ table.mini small { display:block; color:var(--muted); font-size:12.5px; }
 .outcomes table.mini { min-width:520px; margin-bottom:12px; }
 table.mini th { padding:0 6px 6px 0; text-align:left; font-size:12.5px; font-weight:600; color:var(--muted); white-space:nowrap; }
 table.mini .num { text-align:right; font-variant-numeric:tabular-nums; }
+/* A table in a card that may grow long or wide (the Metrics tab): the look of Recent runs' (.table), scrolling in its own
+   box, with its header row and first column staying in view while it does. */
+.table.scroll { max-height:min(420px, 60vh); overflow:auto; scrollbar-gutter:stable; }
+.table .num { text-align:right; }
+.table.scroll th { position:sticky; top:0; z-index:2; }
+.table.scroll th:first-child, .table.scroll td:first-child { position:sticky; left:0; background:var(--surface); }
+.table.scroll th:first-child { z-index:3; background:var(--bg); }
 
 /* The dialog that asks before a form is sent (static/app.js) */
 dialog.confirm { width:min(440px, calc(100vw - 32px)); padding:22px 24px; border:1px solid var(--line); border-radius:var(--radius);
@@ -513,7 +520,7 @@ ul.features b { color:var(--text); }
   .items li { flex-direction:column; align-items:stretch; }
   .choices.three { grid-template-columns:1fr; }
   #run-form .actions .hint { flex-basis:100%; }
-  .table th:nth-child(3), .table td:nth-child(3) { display:none; }  /* the project: the issue key says it */
+  .table:not(.scroll) th:nth-child(3), .table:not(.scroll) td:nth-child(3) { display:none; }  /* the project: the issue key says it */
   .login { padding:24px 20px; margin-top:6vh; }
   .flow { flex-direction:column; gap:22px; }
   .flow li + li::before { content:"↓"; left:50%; top:-19px; transform:translateX(-50%); }

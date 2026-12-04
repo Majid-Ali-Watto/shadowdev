@@ -3,6 +3,7 @@ projects, accounts, settings, activity, features) and who is signed in, and besi
 section shown. Every section is in the page, so switching is instant; ?tab= picks the one shown, so
 links, reloads and the page after a form all land on the right one, with scripts off too."""
 from ..config import Config
+from ..models.command import CommandFilter, CommandPage
 from ..models.metrics import Metrics
 from ..models.overview import Overview
 from ..models.project import Project
@@ -59,12 +60,12 @@ def home_page(cfg: Config, user: User, projects: list[Project], secrets: dict[in
               nonce: str, theme: str = "", tab: str = "", error: str = "", notice: str = "", answering=None,
               claude_usage: dict[int, tuple[str, bool]] | None = None,
               activity: tuple[list[tuple[float, str, str]], int, int] = ([], 1, 1), overview: Overview | None = None,
-              metrics: Metrics | None = None, commands: list[dict] | None = None) -> str:
+              metrics: Metrics | None = None, commands: CommandPage | None = None) -> str:
     """`tab`: the one shown (a key of layout.TABS; anything else means first_tab). `error` and `notice`
     show at the top of that tab. `answering`: a run whose questions the Run issues tab's form answers.
     `claude_usage`: AccountService.claude_usage, per Claude account. `activity`: a page of UserRepository.activity.
     `overview`: OverviewService.of the developer. `metrics`: the server's, for an admin (who gets the Metrics tab); else none.
-    `commands`: the developer's Slack commands (CommandLog.recent)."""
+    `commands`: the developer's Slack commands (CommandLog.search)."""
     overview = overview or Overview()
     claude_usage = claude_usage or {}
     hidden = csrf_field(csrf)
@@ -77,7 +78,7 @@ def home_page(cfg: Config, user: User, projects: list[Project], secrets: dict[in
         "runs": runs_panel(user.limits.max_parallel_runs, joined, csrf, answering),
         "recent": recent_panel(runs, csrf),
         "logs": logs_panel(),
-        "commands": commands_panel(commands or []),
+        "commands": commands_panel(commands or CommandPage([], 0, CommandFilter())),
         "projects": projects_panel(cfg, user, projects, secrets, hidden, claude_usage),
         "accounts": accounts_panel(user, hidden, claude_usage),
         "settings": settings_panel(user, hidden),

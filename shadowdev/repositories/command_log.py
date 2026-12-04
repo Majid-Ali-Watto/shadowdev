@@ -2,7 +2,10 @@
 shown to their developer on the Slack commands tab, counted in the metrics."""
 import time
 from contextlib import closing
+from dataclasses import replace
 
+from ..models.command import CommandFilter, CommandPage
+from ..models.run import PAGE_SIZE
 from .database import Database
 
 KEPT_COMMANDS = 100  # per developer; older ones are dropped
@@ -45,11 +48,26 @@ class CommandLog:
             conn.execute("UPDATE slack_commands SET status = 'interrupted', reply = 'The server stopped before it finished.', "
                          "updated = ? WHERE status = 'working'", (time.time(),))
 
-    def recent(self, user_id: int) -> list[dict]:
-        """The developer's own, newest first."""
+    def search(self, user_id: int, command_filter: CommandFilter) -> CommandPage:
+        """The developer's own commands the filter finds, newest first, one page of them. A page past the last gives the last."""
+        f = command_filter
+        where, args = ["user_id = ?"], [user_id]
+        if f.text:
+            like = "%" + f.text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where.append("(text LIKE ? ESCAPE '\\' OR reply LIKE ? ESCAPE '\\')")
+            args += [like] * 2
+        for column, value in (("status", f.status), ("kind", f.kind)):
+            if value:
+                where.append(f"{column} = ?")
+                args.append(value)
+        sql_where = " AND ".join(where)  # only the fixed conditions above; every value is a parameter
         with closing(self.db.connect()) as conn:
-            return [dict(r) for r in conn.execute(
-                "SELECT at, kind, text, status, reply FROM slack_commands WHERE user_id = ? ORDER BY id DESC", (user_id,))]
+            total = conn.execute(f"SELECT COUNT(*) FROM slack_commands WHERE {sql_where}", args).fetchone()[0]  # noqa: S608
+            f = replace(f, page=min(f.page, max(1, -(-total // PAGE_SIZE))))
+            rows = [dict(r) for r in conn.execute(
+                f"SELECT at, kind, text, status, reply FROM slack_commands WHERE {sql_where} "  # noqa: S608
+                "ORDER BY id DESC LIMIT ? OFFSET ?", (*args, PAGE_SIZE, (f.page - 1) * PAGE_SIZE))]
+        return CommandPage(rows, total, f)
 
     def statistics(self) -> dict[tuple[str, str], int]:
         """Of every developer's kept commands: how many per (kind, status). Counts only: nothing of what was written."""

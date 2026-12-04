@@ -31,14 +31,14 @@ def metrics_panel(found: Metrics, scraped: bool) -> str:
         f'<tr><td><span class="badge {esc(status)}">{esc(status)}</span></td><td class="num">{n}</td>'
         f'<td class="num">${cost:,.2f}</td><td class="num">{_duration(seconds)}</td></tr>'
         for status, (n, cost, seconds) in sorted(found.by_status.items()))
-    table = (f'<table class="mini"><thead><tr><th scope="col">Status</th><th scope="col" class="num">Runs</th>'
+    table = (f'<div class="table scroll"><table><thead><tr><th scope="col">Status</th><th scope="col" class="num">Runs</th>'
              f'<th scope="col" class="num">Cost</th><th scope="col" class="num">Time worked</th></tr></thead>'
-             f'<tbody>{rows}</tbody></table>' if rows else '<p class="muted">No runs are kept yet.</p>')
+             f'<tbody>{rows}</tbody></table></div>' if rows else '<p class="muted">No runs are kept yet.</p>')
     commands = "".join(
         f'<tr><td>{esc(kind)}</td><td><span class="badge {esc(status)}">{esc(status)}</span></td><td class="num">{n}</td></tr>'
         for (kind, status), n in sorted(found.commands.items()))
-    commands_table = ('<table class="mini"><thead><tr><th scope="col">Kind</th><th scope="col">Status</th>'
-                      f'<th scope="col" class="num">Commands</th></tr></thead><tbody>{commands}</tbody></table>' if commands
+    commands_table = ('<div class="table scroll"><table><thead><tr><th scope="col">Kind</th><th scope="col">Status</th>'
+                      f'<th scope="col" class="num">Commands</th></tr></thead><tbody>{commands}</tbody></table></div>' if commands
                       else '<p class="muted">No Slack commands are kept yet.</p>')
     reads = ("Monitoring reads the same numbers from <code>GET /metrics</code>." if scraped
              else "Set <code>METRICS_TOKEN</code> in <code>.env</code> to let monitoring read them from <code>GET /metrics</code>.")

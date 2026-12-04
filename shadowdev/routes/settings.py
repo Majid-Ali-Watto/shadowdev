@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 
+from ..models.command import CommandFilter
 from ..models.run import RunFilter
 from ..models.user import User
 from ..services import metrics as run_metrics
@@ -27,7 +28,8 @@ PAGE_LIMIT = 120  # per client and minute: the page, which anyone gets (the logi
 
 
 def render(req: Request, user: User, csrf: str, tab: str = "", error: str = "", notice: str = "", status: int = 200,
-           cookies: tuple[str, ...] = (), answering=None, run_filter: RunFilter | None = None) -> None:
+           cookies: tuple[str, ...] = (), answering=None, run_filter: RunFilter | None = None,
+           command_filter: CommandFilter | None = None) -> None:
     nonce = secrets.token_urlsafe(16)
     projects = req.app.project_service.visible(user)
     hooks = {p.id: req.app.project_service.webhook_secret(user, p) for p in projects if p.owner_id == user.id}
@@ -36,7 +38,7 @@ def render(req: Request, user: User, csrf: str, tab: str = "", error: str = "", 
                      theme=req.theme(), tab=tab, error=error, notice=notice, answering=answering,
                      claude_usage=req.app.accounts.claude_usage(user), activity=activity,
                      overview=req.app.overview.of(user), metrics=metrics_of(req, user),
-                     commands=req.app.command_log.recent(user.id))
+                     commands=req.app.command_log.search(user.id, command_filter or CommandFilter()))
     req.html(page, nonce, status=status, cookies=cookies)
 
 
@@ -57,7 +59,7 @@ def show(req: Request) -> None:
     run = req.app.runs.get(user.id, run_id) if run_id is not None else None
     answering = run if run and run["status"] == "question" else None
     render(req, user, session[2], tab="runs" if answering else req.arg("tab") or tab, notice=notice, answering=answering,
-           run_filter=_run_filter(req))
+           run_filter=_run_filter(req), command_filter=_command_filter(req))
 
 
 def runs(req: Request) -> None:
@@ -171,6 +173,10 @@ def _run_filter(req: Request) -> RunFilter:
     # The page number is read by the model as digits too: one that is not is the first page.
     return RunFilter.of(req.arg("q"), req.arg("status"), req.arg("project"), req.arg("kind"),
                         id_text(req.arg("page")) or "1")
+
+
+def _command_filter(req: Request) -> CommandFilter:
+    return CommandFilter.of(req.arg("cq"), req.arg("cstatus"), req.arg("ckind"), id_text(req.arg("cpage")) or "1")
 
 
 def action(notice: str, do: Callable[[Request, FormPost], None]) -> Callable[[Request], None]:

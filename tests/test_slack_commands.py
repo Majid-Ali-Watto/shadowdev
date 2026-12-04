@@ -9,6 +9,7 @@ from shadowdev.automation.assistant import Route
 from shadowdev.clients.rest import HTTPError
 from shadowdev.clients.slack import escape
 from shadowdev.models import limits
+from shadowdev.models.command import CommandFilter
 from shadowdev.models.limits import Limits
 from shadowdev.models.project import Project
 from shadowdev.models.settings import Settings
@@ -189,7 +190,7 @@ class SlackCommandsTest(unittest.TestCase):
         self.say("shadowdev work on MAR-13", ts=f"{NOW + 50:.6f}")
         with self.assertLogs("shadowdev", "ERROR"):
             self.poll(NOW + 600)
-        got = [(r["kind"], r["status"], r["text"], r["reply"]) for r in reversed(log.recent(self.me))]
+        got = [(r["kind"], r["status"], r["text"], r["reply"]) for r in reversed(log.search(self.me, CommandFilter()).rows)]
         self.assertEqual(got[0], ("work", "done", "work on MAR-10, use the helper", "Queued MAR-10."))
         self.assertEqual(got[1][:2], ("work", "refused"))
         self.assertEqual(got[1][3], "MAR-11 is not assigned to you.")
@@ -203,11 +204,11 @@ class SlackCommandsTest(unittest.TestCase):
         log.add(self.me, "1.0", "work", "work on MAR-1")  # the process died before it finished
         with mock.patch.object(slack_commands.threading, "Thread"):
             self.commands.start()  # a server starting
-        self.assertEqual(log.recent(self.me)[0]["status"], "interrupted")
+        self.assertEqual(log.search(self.me, CommandFilter()).rows[0]["status"], "interrupted")
         with mock.patch.object(command_log, "KEPT_COMMANDS", 3):
             for n in range(5):
                 log.add(self.me, str(n), "question", f"q{n}")
-        self.assertEqual([r["text"] for r in log.recent(self.me)], ["q4", "q3", "q2"])
+        self.assertEqual([r["text"] for r in log.search(self.me, CommandFilter()).rows], ["q4", "q3", "q2"])
 
     def thread(self, parent_ts, *replies):
         """The conversation as Slack gives it: the parent, which says when its thread last had a reply, and the
@@ -284,7 +285,7 @@ class SlackCommandsTest(unittest.TestCase):
         self.jira.transition.assert_called_once_with("MAR-10", "21")
         self.assertEqual(self.replies()[0][0], f"{jira('MAR-10')}: To Do → In Review.")
         self.run_service.request.assert_not_called()
-        self.assertEqual(self.app.command_log.recent(self.me)[0]["kind"], "move")
+        self.assertEqual(self.app.command_log.search(self.me, CommandFilter()).rows[0]["kind"], "move")
 
     def test_move_refuses_what_is_not_the_developers_or_not_offered_by_jira(self):
         self.mine(assignee="someone-else")

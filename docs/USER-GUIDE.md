@@ -465,7 +465,8 @@ ShadowDev from outside:
   leaves out the issue or PR is answered about the one you named earlier in that thread (a follow-up never starts work
   or a review by itself unless it names the issue or PR).
   Every message is also recorded on the **Slack commands** tab (yours alone): what you wrote, what it was (work, review
-  or question), how it ended (done, refused, failed) and the answer; the latest 100 are kept. A work or review request
+  or question), how it ended (done, refused, failed) and the answer; the latest 100 are kept, 20 to a page, and you can search
+  what you wrote and the answers, and filter by status and type. A work or review request
   also shows under **Recent runs** once it starts. A message the server stopped on shows as interrupted: write it again.
 
 Each PR gets at most 5 rounds of fixes, 3 of CI fixes and 5 of reviews. These runs show under **Recent runs**

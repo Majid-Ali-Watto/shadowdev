@@ -63,7 +63,7 @@ SECTIONS = [
         ("Review requests.", "Posted in the project's Slack channel, tagging each repo's reviewers."),
         ("Reminders.", "Nobody reviewed it after a few hours? Reviewers are asked again."),
         ("Reviews for you.", "Mention yourself with a PR link in Slack: it reviews, comments or approves."),
-        ("Slack assistant.", "Write to yourself in Slack, shadowdev work on MAR-10, shadowdev move MAR-10 to In Review, shadowdev review <PR link> or any question about your issues, PRs and runs, in your own words: it acts, moves a ticket, searches Jira and GitHub, reads a repo's files at a branch (never secrets), or answers. Each message is answered at once with 🕵️ ShadowDeving... ⚡, and recorded on the Slack commands tab."),
+        ("Slack assistant.", "Write to yourself in Slack, shadowdev work on MAR-10, shadowdev move MAR-10 to In Review, shadowdev review <PR link> or any question about your issues, PRs and runs, in your own words: it acts, moves a ticket, searches Jira and GitHub, reads a repo's files at a branch (never secrets), or answers. Each message is answered at once with 🕵️ ShadowDeving... ⚡, and recorded on the Slack commands tab (search, filter by status and type, pages)."),
         ("Approve without review.", "Branches you name, like release/* into main, are approved as you."),
     ]),
     ("Jira kept tidy", "", [
