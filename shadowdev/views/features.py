@@ -13,8 +13,16 @@ def _flow(label: str, steps: list[tuple[str, str]]) -> str:
     return f'<ol class="flow" aria-label="{label}">{"".join(step(t, d) for t, d in steps)}</ol>'
 
 
+WIDE = 120  # a use case with more text than this takes a whole row
+
+
 def _bullets(items: list[tuple[str, str]]) -> str:
-    return '<ul class="features">' + "".join(f"<li><b>{t}</b> {d}</li>" for t, d in items) + "</ul>"
+    return '<ul class="features">' + "".join(
+        f'<li{" class=wide" if len(d) > WIDE else ""}><b>{t}</b><span>{d}</span></li>' for t, d in items) + "</ul>"
+
+
+def _id(title: str) -> str:
+    return "f-" + "".join(c if c.isalnum() else "-" for c in title.lower()).strip("-")
 
 
 # (title, a diagram or "", the use cases): one card each, in this order.
@@ -110,6 +118,7 @@ SECTIONS = [
 
 
 def features_panel() -> str:
-    return "".join(
-        f'<section class="card"><div class="card-head"><h3>{title}</h3></div>'
+    jump = "".join(f'<a href="#{_id(title)}">{title}</a>' for title, _, _ in SECTIONS)
+    return f'<nav class="jump" aria-label="Sections">{jump}</nav>' + "".join(
+        f'<section class="card" id="{_id(title)}"><div class="card-head"><h3>{title}</h3></div>'
         f'{diagram}{_bullets(items)}</section>' for title, diagram, items in SECTIONS)

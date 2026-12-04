@@ -22,7 +22,7 @@ def esc(value) -> Safe:
 # The logo (assets/logo.jpg), inlined as a data: URI so pages load nothing
 # else: the Content-Security-Policy allows images only from data: (routes/request.html).
 LOGO = "data:image/jpeg;base64," + base64.b64encode((Path(__file__).parent / "assets" / "logo.jpg").read_bytes()).decode()
-MARK = Safe(f'<img class="mark" src="{LOGO}" alt="">')
+MARK = Safe(f'<img class="mark" src="{LOGO}" alt="ShadowDev logo" role="button" tabindex="0" title="View larger">')
 
 THEMES = ("light", "dark")  # what the developer can choose; no choice follows the system's setting
 

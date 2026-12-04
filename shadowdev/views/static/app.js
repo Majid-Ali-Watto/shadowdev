@@ -3,6 +3,7 @@
 // form's error the fields keep what the developer typed. Forms (or their buttons) with data-confirm ask
 // first, in a dialog: data-confirm-title is its question, data-confirm its message, data-confirm-action
 // the button that goes ahead (red with data-confirm-danger); see views/components.confirm.
+// The logo (img.mark) opens larger in a dialog when clicked.
 // Each part of a page has its script register with ShadowDev.mount(fn): fn runs now and after every
 // swap, and what it returns (a function) is called before the next swap, to stop its timers, streams and
 // listeners on document. A part whose fn throws is reported and dropped: it does not run again on this page.
@@ -170,6 +171,35 @@
     dialog.querySelector("[data-cancel]").focus();  // Enter alone never goes ahead
   });
   let confirmed = null;  // the form being sent after its dialog said yes
+
+  // The Features tab's section links scroll to their section themselves (the address and the tabs stay as they are).
+  document.addEventListener("click", e => {
+    const link = e.target.closest && e.target.closest(".jump a[href^='#']");
+    const section = link && document.getElementById(link.getAttribute("href").slice(1));
+    if (!section) return;
+    e.preventDefault();
+    section.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
+  // The logo opens larger in a dialog (made once, like the one above); a click anywhere closes it.
+  let zoom;
+  const showLogo = img => {
+    if (!zoom) {
+      zoom = document.createElement("dialog");
+      zoom.className = "logo";
+      zoom.setAttribute("aria-label", "ShadowDev");
+      zoom.innerHTML = "<img alt=\"ShadowDev\">";
+      zoom.addEventListener("click", () => zoom.close());
+      document.body.append(zoom);
+    }
+    zoom.querySelector("img").src = img.src;
+    zoom.showModal();
+  };
+  document.addEventListener("click", e => { const img = e.target.closest && e.target.closest("img.mark"); if (img) showLogo(img); });
+  document.addEventListener("keydown", e => {
+    const img = e.target.closest && e.target.closest("img.mark");
+    if (img && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); showLogo(img); }
+  });
 
   document.addEventListener("submit", e => {
     const form = e.target;
