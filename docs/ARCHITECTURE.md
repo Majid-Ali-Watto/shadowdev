@@ -63,7 +63,7 @@ ShadowDev/
 │   │   ├── projects.py    Projects tab: projects to join, webhook help
 │   │   ├── accounts.py    Accounts tab: Jira, GitHub, Claude, Slack
 │   │   ├── settings.py    Settings tab: timing and limits, pause, delete account
-│   │   ├── activity.py    Activity tab: sign-ins and changes to the account, by pages
+│   │   ├── activity.py    Activity tab: sign-ins and changes to the account, search, filters and pages
 │   │   ├── commands.py    Slack commands tab: the developer's messages to themselves and how each ended
 │   │   ├── features.py    Features tab: what ShadowDev does (FEATURES.md, alike)
 │   │   ├── project_editor.py  add or edit a project (part of Projects, in the same frame)

@@ -89,7 +89,7 @@ flowchart LR
 - **Live logs.** Your runs' log lines as they happen, like a terminal.
 - **Asks first.** Deleting, stopping, saving changes and signing out are confirmed in a dialog.
 - **Tell me.** Decisions, missing ticket fields and failed runs by Slack, email, or only on the page.
-- **Activity.** Every sign-in and change to your accounts and projects.
+- **Activity.** Every sign-in and change to your accounts and projects, searchable, with filters by type and time, a page at a time.
 
 ## Accounts and limits
 

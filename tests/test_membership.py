@@ -35,9 +35,9 @@ class LeaveTest(unittest.TestCase):
                          self.app.projects.webhook_secret(project.id))
         self.assertIsNone(self.app.project_service.webhook_secret(self.app.users.get(self.owner), project))  # the former owner
         self.assertNotIn(self.market.id, self.app.users.get(self.owner).subscriptions)
-        self.assertIn(("Left a project", "marketplace"), [(a, d) for _, a, d in self.app.users.activity(self.owner)[0]])
+        self.assertIn(("Left a project", "marketplace"), [(a, d) for _, a, d in self.app.users.activity(self.owner).rows])
         self.assertIn(("Became the owner of a project", "marketplace"),
-                      [(a, d) for _, a, d in self.app.users.activity(self.sara)[0]])
+                      [(a, d) for _, a, d in self.app.users.activity(self.sara).rows])
 
     def test_the_former_owner_can_no_longer_change_the_project(self):
         self.leave(self.owner)
@@ -49,7 +49,7 @@ class LeaveTest(unittest.TestCase):
         self.leave(self.ali)
         self.assertEqual(self.app.projects.get(self.market.id).owner_id, self.owner)
         self.assertNotIn(self.market.id, self.app.users.get(self.ali).subscriptions)
-        self.assertEqual(self.app.users.activity(self.owner)[0], [])  # nothing recorded for the owner
+        self.assertEqual(self.app.users.activity(self.owner).rows, [])  # nothing recorded for the owner
 
     def test_the_owner_who_is_the_only_member_is_refused_and_nothing_changes(self):
         alone = add_project(self.app.projects, self.owner, "side", ["SIDE"])
@@ -58,7 +58,7 @@ class LeaveTest(unittest.TestCase):
             self.app.project_service.leave(self.app.users.get(self.owner), str(alone.id))
         self.assertEqual(self.app.projects.get(alone.id).owner_id, self.owner)
         self.assertIn(alone.id, self.app.users.get(self.owner).subscriptions)
-        self.assertEqual(self.app.users.activity(self.owner)[0], [])
+        self.assertEqual(self.app.users.activity(self.owner).rows, [])
         self.app.project_service.delete(self.app.users.get(self.owner), str(alone.id))  # the way out
         self.assertIsNone(self.app.projects.get(alone.id))
 

@@ -3,6 +3,7 @@ projects, accounts, settings, activity, features) and who is signed in, and besi
 section shown. Every section is in the page, so switching is instant; ?tab= picks the one shown, so
 links, reloads and the page after a form all land on the right one, with scripts off too."""
 from ..config import Config
+from ..models.activity import ActivityFilter, ActivityPage
 from ..models.command import CommandFilter, CommandPage
 from ..models.metrics import Metrics
 from ..models.overview import Overview
@@ -59,7 +60,7 @@ def first_tab(user: User) -> str:
 def home_page(cfg: Config, user: User, projects: list[Project], secrets: dict[int, str], runs: RunPage, csrf: str,
               nonce: str, theme: str = "", tab: str = "", error: str = "", notice: str = "", answering=None,
               claude_usage: dict[int, tuple[str, bool]] | None = None,
-              activity: tuple[list[tuple[float, str, str]], int, int] = ([], 1, 1), overview: Overview | None = None,
+              activity: ActivityPage | None = None, overview: Overview | None = None,
               metrics: Metrics | None = None, commands: CommandPage | None = None) -> str:
     """`tab`: the one shown (a key of layout.TABS; anything else means first_tab). `error` and `notice`
     show at the top of that tab. `answering`: a run whose questions the Run issues tab's form answers.
@@ -82,7 +83,7 @@ def home_page(cfg: Config, user: User, projects: list[Project], secrets: dict[in
         "projects": projects_panel(cfg, user, projects, secrets, hidden, claude_usage),
         "accounts": accounts_panel(user, hidden, claude_usage),
         "settings": settings_panel(user, hidden),
-        "activity": activity_panel(*activity),
+        "activity": activity_panel(activity or ActivityPage([], 0, ActivityFilter())),
         "metrics": metrics_panel(metrics, bool(cfg.metrics_token)) if metrics else "",
         "features": features_panel(),
     }

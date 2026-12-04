@@ -5,7 +5,9 @@ import logging
 import sqlite3
 import time
 from contextlib import closing
+from dataclasses import replace
 
+from ..models.activity import ACTIVITY_PAGE, PERIODS, TYPES, ActivityFilter, ActivityPage
 from ..models.limits import Limits
 from ..models.tokens import Tokens
 from ..models.user import ClaudeAccount, GitHubAccount, JiraAccount, Site, SlackAccount, User
@@ -15,7 +17,6 @@ from .subscriptions import SubscriptionRepository, pass_ownership, subscription_
 log = logging.getLogger("shadowdev")
 
 KEPT_ACTIVITY = 200  # entries of a developer's activity; older ones are dropped
-ACTIVITY_PAGE = 25  # entries on a page of the Activity tab
 
 
 class AccountInUse(Exception):
@@ -284,17 +285,29 @@ class UserRepository:
             conn.execute("DELETE FROM activity WHERE user_id = ? AND id NOT IN "
                          "(SELECT id FROM activity WHERE user_id = ? ORDER BY id DESC LIMIT ?)", (user_id, user_id, KEPT_ACTIVITY))
 
-    def activity(self, user_id: int, page: int = 1) -> tuple[list[tuple[float, str, str]], int, int]:
-        """One page of (when, what, detail) of what the developer did, newest first, with that page and
-        how many there are. A page past the last gives the last."""
+    def activity(self, user_id: int, activity_filter: ActivityFilter | None = None) -> ActivityPage:
+        """What the developer did that the filter finds, newest first, one page of it. A page past the last gives the last."""
+        f = activity_filter or ActivityFilter()
+        where, args = ["user_id = ?"], [user_id]
+        if f.text:
+            like = "%" + f.text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where.append("(action LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\')")
+            args += [like] * 2
+        if f.kind:
+            patterns = TYPES[f.kind][1]
+            where.append("(" + " OR ".join("action LIKE ?" for _ in patterns) + ")")
+            args += patterns
+        if f.period:
+            where.append("at >= ?")
+            args.append(time.time() - PERIODS[f.period][1])
+        sql_where = " AND ".join(where)  # only the fixed conditions above; every value is a parameter
         with closing(self.db.connect()) as conn:
-            total = conn.execute("SELECT COUNT(*) FROM activity WHERE user_id = ?", (user_id,)).fetchone()[0]
-            pages = max(1, -(-total // ACTIVITY_PAGE))
-            page = min(max(1, page), pages)
+            total = conn.execute(f"SELECT COUNT(*) FROM activity WHERE {sql_where}", args).fetchone()[0]  # noqa: S608
+            f = replace(f, page=min(f.page, max(1, -(-total // ACTIVITY_PAGE))))
             rows = [tuple(r) for r in conn.execute(
-                "SELECT at, action, detail FROM activity WHERE user_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
-                (user_id, ACTIVITY_PAGE, (page - 1) * ACTIVITY_PAGE))]
-        return rows, page, pages
+                f"SELECT at, action, detail FROM activity WHERE {sql_where} ORDER BY id DESC LIMIT ? OFFSET ?",  # noqa: S608
+                (*args, ACTIVITY_PAGE, (f.page - 1) * ACTIVITY_PAGE))]
+        return ActivityPage(rows, total, f)
 
     def delete(self, user_id: int) -> list[str]:
         """Removes the developer with their accounts, sessions, subscriptions and runs. Each project

@@ -318,7 +318,8 @@ Claude reported (for a subscription, what that use would cost on the API), and l
 what the server logged while it worked (what Claude read, said and changed, the commands and their
 results). The log is yours alone, and is deleted with the run. When Jira access of one of your
 accounts was lost or a GitHub token expires within a week, **Overview** says so under *Needs you*.
-The **Activity** tab lists sign-ins and changes to your accounts and projects. The **Slack commands** tab lists what you
+The **Activity** tab lists sign-ins and changes to your accounts and projects (the latest 200, 25 to a page; search
+them, or filter by type and time). The **Slack commands** tab lists what you
 asked in your own Slack conversation (see *Commands to yourself* below).
 
 ## It is you, everywhere

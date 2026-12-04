@@ -14,10 +14,10 @@ from shadowdev.app import build_app
 from shadowdev.clients import mail
 from shadowdev.clients.github import expiry as github_expiry
 from shadowdev.config import Config
+from shadowdev.models.activity import ACTIVITY_PAGE, ActivityFilter
 from shadowdev.models.limits import Limits
 from shadowdev.models.settings import Settings
 from shadowdev.models.user import GitHubAccount
-from shadowdev.repositories.users import ACTIVITY_PAGE
 from shadowdev.server import Server, make_handler
 from shadowdev.services.run_queue import RunQueue
 from shadowdev.services.webhook import matching_issue
@@ -250,7 +250,7 @@ class SettingsWebTest(WebTest):
         csrf = self.csrf()
         self.request("POST", "/github", {"csrf": csrf, "github_token": "ghp_secret", "github_label": "office"})
         self.request("POST", "/pause", {"csrf": csrf})
-        activity = [what for _, what, _ in self.users.activity(self.me().id)[0]]
+        activity = [what for _, what, _ in self.users.activity(self.me().id).rows]
         self.assertEqual(activity, ["Paused automation", "Saved a GitHub token", "Signed in"])
         page = self.request("GET", "/?tab=activity")[2]
         self.assertIn('data-tab="activity" aria-selected="true"', page)
@@ -258,13 +258,42 @@ class SettingsWebTest(WebTest):
         self.assertNotIn("ghp_secret", page)
         self.assertNotIn('aria-label="Pages of activity"', page)  # one page: no pager
 
+    def test_activity_is_searched_filtered_by_type_and_time_and_only_the_developers_own(self):
+        self.sign_in()
+        me = self.me().id
+        other = add_developer(self.users, "other")
+        self.users.record(me, "Saved a GitHub token", "majid")
+        self.users.record(me, "Added a project", "marketplace")
+        self.users.record(me, "Paused automation")
+        self.users.record(other, "Added a project", "secret-project")
+        with self.users.db.connect() as conn:  # the oldest entry is from a month ago
+            conn.execute("UPDATE activity SET at = at - ? WHERE user_id = ? AND action = 'Signed in'", (40 * 86_400, me))
+
+        def panel(query: str) -> str:
+            return self.request("GET", "/?tab=activity" + query)[2].split('id="panel-activity"')[1].split("</section>")[0]
+        self.assertIn("1–4 of 4 entries", panel(""))
+        self.assertIn("Saved a GitHub token", panel("&aq=github"))  # a search in what was done, and the detail
+        self.assertIn("1–1 of 1 entry", panel("&aq=marketplace"))
+        self.assertIn("No entries match", panel("&aq=secret-project"))  # never another developer's
+        self.assertIn("No entries match", panel("&aq=%25"))  # % is text, not a wildcard
+        self.assertEqual([a for _, a, _ in self.users.activity(me, ActivityFilter.of(kind="projects")).rows], ["Added a project"])
+        self.assertEqual([a for _, a, _ in self.users.activity(me, ActivityFilter.of(kind="settings")).rows], ["Paused automation"])
+        self.assertEqual([a for _, a, _ in self.users.activity(me, ActivityFilter.of(kind="signin")).rows], ["Signed in"])
+        self.assertEqual([a for _, a, _ in self.users.activity(me, ActivityFilter.of(kind="accounts")).rows], ["Saved a GitHub token"])
+        recent = panel("&aperiod=week")
+        self.assertIn("1–3 of 3 entries", recent)  # the month-old sign-in is out
+        self.assertNotIn("<li><span>Signed in</span>", recent)
+        self.assertIn("Remove filter When: Last 7 days", recent)
+        self.assertIn("1–3 of 3 entries", panel("&aperiod=month&atype=bogus"))  # 40 days ago is out; an unknown type is left out
+        self.assertIn("1–4 of 4 entries", panel("&aperiod=bogus&activity_page=x"))
+
     def test_activity_is_shown_a_page_at_a_time(self):
         self.sign_in()  # "Signed in" is the oldest entry
         me = self.me().id
         for n in range(ACTIVITY_PAGE):
             self.users.record(me, f"Entry {n}")
-        rows, page, pages = self.users.activity(me)
-        self.assertEqual((len(rows), page, pages), (ACTIVITY_PAGE, 1, 2))
+        found = self.users.activity(me)
+        self.assertEqual((len(found.rows), found.filter.page, found.pages), (ACTIVITY_PAGE, 1, 2))
         first = self.request("GET", "/?tab=activity")[2]
         self.assertIn(f"Entry {ACTIVITY_PAGE - 1}", first)
         self.assertNotIn("<li><span>Signed in</span>", first)

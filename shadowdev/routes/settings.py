@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 
+from ..models.activity import ActivityFilter
 from ..models.command import CommandFilter
 from ..models.run import RunFilter
 from ..models.user import User
@@ -33,7 +34,7 @@ def render(req: Request, user: User, csrf: str, tab: str = "", error: str = "", 
     nonce = secrets.token_urlsafe(16)
     projects = req.app.project_service.visible(user)
     hooks = {p.id: req.app.project_service.webhook_secret(user, p) for p in projects if p.owner_id == user.id}
-    activity = req.app.users.activity(user.id, _page(req.arg("activity_page")))
+    activity = req.app.users.activity(user.id, _activity_filter(req))
     page = home_page(req.app.cfg, user, projects, hooks, req.app.runs.search(user.id, run_filter or RunFilter()), csrf, nonce,
                      theme=req.theme(), tab=tab, error=error, notice=notice, answering=answering,
                      claude_usage=req.app.accounts.claude_usage(user), activity=activity,
@@ -164,9 +165,8 @@ def run_log(req: Request) -> None:
     req.text(log)
 
 
-def _page(arg: str) -> int:
-    number = parse_id(arg)
-    return number if number and number < 10_000 else 1
+def _activity_filter(req: Request) -> ActivityFilter:
+    return ActivityFilter.of(req.arg("aq"), req.arg("atype"), req.arg("aperiod"), id_text(req.arg("activity_page")) or "1")
 
 
 def _run_filter(req: Request) -> RunFilter:
