@@ -1,6 +1,6 @@
 [project]
 name = "shadowdev"
-version = "0.2.0"
+version = "0.3.0"
 description = "Automates Jira bugs and tasks with Claude Code: analysis, change, tests, pull request"
 requires-python = ">=3.11"
 dependencies = ["cryptography>=42"]
