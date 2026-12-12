@@ -550,6 +550,7 @@ class ProjectsWebTest(WebTest):
         self.assertIn("In an active sprint", page)
         self.assertIn('type="checkbox" name="set:jira_fix_version"', page)
         self.assertNotIn('type="checkbox" name="set:jira_root_cause"', page)  # the project has no root cause field
+        self.assertIn('type="checkbox" name="set:match_apis"', page)  # two repos
 
         # An operations team: no sprints, no fix versions, issue types of its own.
         form = {"csrf": csrf, "project_id": market.id, "name": "marketplace", "jira_keys": "MAR", "github_account_id":
@@ -571,6 +572,7 @@ class ProjectsWebTest(WebTest):
         # Kept as they were, for when the owner switches sprints and fix versions back on.
         self.assertIn('<input type="hidden" name="set:auto_sprint" value="on">', page)
         self.assertIn('<input type="hidden" name="set:jira_fix_version" value="on">', page)
+        self.assertIn('<input type="hidden" name="set:match_apis" value="on">', page)  # one repo left
 
         join_form = {"csrf": csrf, "project_id": market.id, "jira_account_id": self.me().subscriptions[market.id].jira_account_id,
                      "github_account_id": self.me().github_accounts[0].id, "claude_account_id": self.me().claude_accounts[0].id,

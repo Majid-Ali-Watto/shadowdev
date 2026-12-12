@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from shadowdev.automation import agent, limits
-from shadowdev.automation.agent import CONTINUE, ClaudeSession
+from shadowdev.automation.agent import CONTINUE, ClaudeRefused, ClaudeSession
 from shadowdev.automation.cancel import Cancelled, CancelToken
 from tests.helpers import make_cfg
 
@@ -179,6 +179,15 @@ if [ "$n" = 0 ]; then cat {bin_dir}/first; else echo '{done}'; fi
         _, env = self.fake_claude([{"type": "result", "is_error": True, "result": "Not logged in"}])
         with self.assertRaisesRegex(RuntimeError, "Not logged in"):
             ClaudeSession(Path(tempfile.mkdtemp()), env, self.cfg).ask("the work", "Read", {})
+
+    def test_a_refused_token_fails_at_once_naming_the_account(self):
+        for error in ("Invalid API key · Please run /login", "OAuth token has expired. Please obtain a new token",
+                      'Failed to authenticate. API Error: 401 {"type":"authentication_error"}'):
+            calls, env = self.fake_claude([{"type": "result", "is_error": True, "result": error}])
+            with self.assertRaises(ClaudeRefused) as raised:
+                ClaudeSession(Path(tempfile.mkdtemp()), env, self.cfg).ask("the work", "Read", {})
+            self.assertEqual(raised.exception.config_dir, "acc")
+            self.assertFalse((calls / "calls" / "1.args").exists())  # not asked again
 
     def test_a_waiting_run_can_be_stopped(self):
         _, env = self.fake_claude([self.refused(HOUR), self.LIMIT])

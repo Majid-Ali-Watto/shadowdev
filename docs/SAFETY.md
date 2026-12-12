@@ -55,6 +55,11 @@ CI runs its configuration with the repository's secrets, so a workflow written f
 review comment or CI output could hand them to whoever wrote that; changing CI is left to the
 developer. Only what the run changed counts, not what a merge brings in from the base.
 
+**A run's own review** (*Review my change first*, *Match changes across repos*) is read-only: a
+session of its own with the read tools only, given the change's diff as hostile text like the
+issue. Its fixes are made by the session that wrote the change and go through the same tests and
+the check above; fixes that don't pass are undone in the run's own clones, so nothing untested is pushed.
+
 **Caches** are shared by a project's runs, never between projects: a command of one project's run
 can't write a package cache that another project's commands then execute. They live on the server
 in `~/.cache/shadowdev-sandbox/<project id>/` (one folder per cache, such as `.npm`), so the
@@ -80,6 +85,10 @@ key sits next to it, so protecting the server account is what protects the token
 What Claude writes for people is checked before it is posted: an answer that holds a token-shaped
 string (`sk-ant-`, GitHub's `gh[pousr]_` and `github_pat_`, Slack's `xox[abpr]-`) or the developer's
 own Claude token is unusable, and Claude is asked again without it.
+A token a platform keeps refusing (by default 3 times in a row, or for an hour) is never sent again
+until its developer saves it again (`clients/refusals.py`): an expired or revoked token isn't
+replayed against Jira, GitHub, Slack or Claude every minute, and what needs it waits. Refusals are
+tracked by a hash of the token, never the token itself.
 
 **No code is kept on the server.** It holds no clones. Each run clones only the base branch it
 needs (shallow), with the developer's own token, so a developer can only work on repos they can

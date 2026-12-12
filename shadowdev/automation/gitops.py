@@ -201,5 +201,16 @@ def snapshot(clone: Clone, index_file: Path) -> str:
     return git(clone, "write-tree", GIT_INDEX_FILE=str(index_file))
 
 
+def restore(clone: Clone, tree: str, index_file: Path) -> None:
+    """Put the work tree back as it was at `tree` (a snapshot): the files added since are removed and the
+    others written as they were. Ignored files are left alone, and the clone's own index is untouched."""
+    now = snapshot(clone, index_file)
+    added = git(clone, "diff-tree", "-r", "-z", "--name-only", "--diff-filter=A", tree, now).split("\0")
+    for path in filter(None, added):
+        (clone.path / path).unlink(missing_ok=True)
+    git(clone, "read-tree", tree, GIT_INDEX_FILE=str(index_file))
+    git(clone, "checkout-index", "--all", "--force", GIT_INDEX_FILE=str(index_file))
+
+
 def changed_files(clone: Clone, tree_a: str, tree_b: str) -> list[str]:
     return git(clone, "diff-tree", "-r", "--name-only", tree_a, tree_b).splitlines() if tree_a != tree_b else []

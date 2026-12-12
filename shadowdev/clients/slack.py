@@ -1,11 +1,15 @@
 import re
 from urllib.parse import urlencode
 
+from .refusals import guarded
+from .refusals import key as credential
 from .rest import HTTPError, request_json
 
 API = "https://slack.com/api"
 # What the developer's user token needs: post and react as them, read the review channel (public or private), and
 # read their own messages to themselves, where they give commands (services/slack_commands.py).
+# Slack's errors that mean the token itself is refused (expired, revoked, or its user gone): counted as a 401.
+REFUSED_ERRORS = ("invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive")
 SCOPES = ("chat:write", "reactions:write", "channels:history", "groups:history", "im:history", "im:write")
 
 
@@ -39,16 +43,22 @@ class Slack:
     """Slack Web API, acting as one developer with their user token (xoxp-…)."""
 
     def __init__(self, token: str):
+        self._credential = credential(token)  # a token Slack keeps refusing is not sent again (refusals.py)
         self._headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"}
 
     def _call(self, method: str, body: dict | None = None, fine: tuple[str, ...] = (), **query) -> dict:
         """Slack answers 200 also for errors, with ok: false; those are raised as HTTPError 400,
         except the errors in `fine`, which mean what was asked is already so."""
         url = f"{API}/{method}" + (f"?{urlencode(query)}" if query else "")
-        data = request_json("POST" if body is not None else "GET", url, self._headers, body, "Slack") or {}
-        if not data.get("ok") and data.get("error") not in fine:
-            raise HTTPError(f"Slack {method}: {data.get('error') or 'failed'}", 400)
-        return data
+
+        def call() -> dict:
+            data = request_json("POST" if body is not None else "GET", url, self._headers, body, "Slack") or {}
+            if not data.get("ok") and data.get("error") not in fine:
+                raise HTTPError(f"Slack {method}: {data.get('error') or 'failed'}",
+                                401 if data.get("error") in REFUSED_ERRORS else 400)
+            return data
+
+        return guarded(self._credential, "Slack", call)
 
     def whoami(self) -> dict:
         """The token's user: user_id, user (name), team."""

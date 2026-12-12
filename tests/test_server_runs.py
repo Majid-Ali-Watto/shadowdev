@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from shadowdev.automation import limits, pipeline, runlog
-from shadowdev.automation.agent import claude_config_dir
+from shadowdev.automation.agent import ClaudeRefused, claude_config_dir
 from shadowdev.automation.cancel import Cancelled
 from shadowdev.automation.timing import Timings
 from shadowdev.clients.rest import HTTPError
@@ -22,7 +22,7 @@ from shadowdev.models.run import PHASES, RunFilter, phase
 from shadowdev.models.settings import Settings
 from shadowdev.repositories.held import HeldRepository
 from shadowdev.routes import settings as settings_routes
-from shadowdev.services import accounts, run_queue
+from shadowdev.services import account_checks, accounts, run_queue
 from shadowdev.services.run_queue import RunQueue
 from shadowdev.views.home import home_page
 from shadowdev.views.runs import example_keys, runs_panel
@@ -663,6 +663,56 @@ class FailureAlertTest(QueueEnv):
         with self.assertLogs("shadowdev", "WARNING"):
             self.assertEqual(self.run_one(lambda *a, **kw: ("failed", "x"), me)["status"], "failed")
 
+    def test_runs_github_refused_say_so_and_after_three_the_token_is_not_used_again(self):
+        me = self.developer()
+        self.users.save_slack(me, "xoxp-1", "U1", "T1")
+
+        def refused(keys, project, actor, cfg, jira, github, **kw):
+            raise RuntimeError("git ls-remote … failed: fatal: Authentication failed for 'https://github.com/acme/fe/'")
+
+        refusal = HTTPError("GitHub GET /user -> 401: Bad credentials", 401)
+        with mock.patch("shadowdev.clients.github.request_json", side_effect=refusal) as asked:  # the real client counts
+            run = self.run_one(refused, me)
+            self.assertTrue(run["message"].startswith(f"GitHub refused the token {ME} (expired or revoked)"))
+            self.assertIn(f"GitHub refused the token {ME}", self.slack.post.call_args.args[1])
+            self.assertFalse(self.users.get(me).github_accounts[0].lost)  # one refusal: tried again
+            self.run_one(refused, me, "MAR-2")
+            self.run_one(refused, me, "MAR-3")
+            self.assertEqual(asked.call_count, 3)
+            self.assertTrue(self.users.get(me).github_accounts[0].lost)
+            run = self.run_one(refused, me, "MAR-4")  # not run: nothing is sent with that token
+        self.assertEqual((run["status"], run["message"]),
+                         ("skipped", f"the GitHub token {ME} kept being refused (expired or revoked): save it again under Accounts"))
+        self.assertEqual(asked.call_count, 3)
+
+    def test_a_failure_github_still_accepts_the_token_of_marks_nothing(self):
+        me = self.developer()
+        with mock.patch.object(account_checks, "GitHub") as gh:  # a 401 of Jira's, say: GitHub is asked
+            run = self.run_one(lambda *a, **kw: ("failed", "Jira GET … -> 401"), me)
+            gh.return_value.user.assert_called_once()
+            gh.reset_mock()
+            self.run_one(lambda *a, **kw: ("failed", "tests still failing"), me, "MAR-2")
+            gh.assert_not_called()  # nothing hints at a refused token: GitHub is not asked
+        self.assertEqual(run["message"], "Jira GET … -> 401")
+        self.assertFalse(self.users.get(me).github_accounts[0].lost)
+
+    def test_runs_claude_refused_say_so_and_after_three_that_account_is_not_used(self):
+        me = self.developer()
+        cfg = self.cfg
+        account = self.users.get(me).claude_accounts[0]
+
+        def refused(keys, project, actor, cfg_, jira, github, **kw):
+            raise ClaudeRefused("claude failed: Invalid API key · Please run /login", str(claude_config_dir(cfg, account)))
+
+        run = self.run_one(refused, me)
+        self.assertTrue(run["message"].startswith(f"Claude refused the token {ME} (expired or revoked)"))
+        self.run_one(refused, me, "MAR-2")
+        self.run_one(refused, me, "MAR-3")
+        self.assertTrue(self.users.get(me).claude_accounts[0].lost)
+        self.assertEqual(self.run_one(refused, me, "MAR-4")["status"], "skipped")
+        self.users.save_claude(me, ME, "sk-ant-oat01-new", account.config_key)
+        self.assertFalse(self.users.get(me).claude_accounts[0].lost)
+
 
 class ShutdownTest(QueueEnv):
     def test_stopping_lets_runs_finish_and_leaves_the_queued_ones_for_the_next_start(self):
@@ -792,7 +842,8 @@ class ProgressTest(QueueEnv):
         self.assertEqual(steps, ["clone fe"])
 
     def test_every_pipeline_step_has_a_phase(self):
-        source = Path(pipeline.__file__).read_text() + Path(pipeline.__file__).with_name("review.py").read_text()
+        source = "".join(Path(pipeline.__file__).with_name(name).read_text()
+                         for name in ("pipeline.py", "review.py", "self_review.py"))
         names = re.findall(r'timings\.step\(f?"([^"]+)"\)', source)
         self.assertGreater(len(names), 20)
         for name in names:

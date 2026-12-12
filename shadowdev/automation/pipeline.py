@@ -11,7 +11,9 @@ on one branch, acting as the developer they are assigned to. A single issue is a
    wanted), or for the developer (a costly technical decision). What Claude decided itself is
    listed in the PR as its assumptions
 3. Claude edits and creates files -> each changed repo is set up and tested in a sandbox ->
-   new failures fed back (self-heal). For bugs, its regression tests must fail on the base branch
+   new failures fed back (self-heal). A reviewer reads the change, and in a project of several repos
+   checks that what one calls of another still matches; what it finds is fixed and tested again
+   (self_review.py). For bugs, its regression tests must fail on the base branch
 4. per changed repo: commit as the developer, push with their GitHub token, PR into the base
    branch; PR links commented on each issue, which moves to "In Review"
 
@@ -34,6 +36,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from urllib.parse import quote
 
 from ..clients.github import GitHub
 from ..clients.jira import Jira
@@ -76,6 +79,7 @@ from .prompts import (
     summary_check,
     triage_prompt,
 )
+from .self_review import review_change
 from .timing import Timings
 from .verify import Checkout, changed_paths, reproduces
 from .workspace import escalating, heal, run_folders
@@ -268,6 +272,11 @@ def issue_links(site_url: str, keys) -> str:
     """The issues' addresses, for a plain-text message."""
     lines = [f"{key}: {site_url}/browse/{key}" for key in keys] if site_url else []
     return "\n\n" + "\n".join(lines) if lines else ""
+
+
+def pulls_url(owner_repo: str, branch: str) -> str:
+    """The repo's PRs from `branch`: where a PR of the same work in another repo is found, whatever its number."""
+    return f"https://github.com/{owner_repo}/pulls?q=" + quote(f"is:pr head:{branch}")
 
 
 def compare_url(owner_repo: str, base: str, branch: str) -> str:
@@ -562,6 +571,9 @@ class Plan:
     for_developer: dict[str, list[str]]
     repos: list[str]
     assumptions: list[str]
+    open_points: list[str] = field(default_factory=list)  # found by the review of the change, not fixed
+    merge_order: list[str] = field(default_factory=list)  # repo names, in the order to merge their PRs
+    order_reason: str = ""
 
 
 def _work(issues: list[Issue], skipped: list[str], branch: str, targets: list[tuple[Repo, str]],
@@ -654,6 +666,13 @@ def _work(issues: list[Issue], skipped: list[str], branch: str, targets: list[tu
         summary = ask_usable(claude, change, EDIT_TOOLS, CHANGE_SCHEMA, summary_check, "summary")["summary"]
     to_ship, summary, failures = heal(claude, work_on, scratch, cfg, label, timings, cancel, summary, stronger,
                                       redo=change)
+    if to_ship and not failures:  # read by a reviewer (and across the repos) before the regression test is proven
+        reviewed = review_change(session, claude, issues, plan.analyses, checkouts, work_on, to_ship, summary, guides,
+                                 settings.self_review, settings.match_apis, scratch, cfg, label, timings, cancel,
+                                 stronger)
+        to_ship, summary, failures = reviewed.to_ship, reviewed.summary, reviewed.failures
+        plan.open_points, plan.merge_order, plan.order_reason = (reviewed.open_points, reviewed.merge_order,
+                                                                 reviewed.order_reason)
     proof = ""
     if settings.regression_tests and to_ship and not failures and any(i.kind == "bug" for i in issues):
         to_ship, failures, proof = prove_regression(claude, work_on, to_ship, scratch, cfg, label, timings, cancel,
@@ -791,8 +810,11 @@ def _commit_and_push(to_ship: list[Checkout], issues: list[Issue], plan: Plan, t
     if plan.assumptions:  # what Claude decided that the issue left open: for the reviewers to check
         proven += "**Assumptions** (the issue left these open):\n" + "\n".join(
             f"- {a}" for a in plan.assumptions) + "\n\n"
+    if plan.open_points:  # what the review found that this change does not fix
+        proven += "**Open points** (for review):\n" + "\n".join(f"- {p}" for p in plan.open_points) + "\n\n"
     changes = []
     for c in to_ship:
+        together = _together(c, to_ship, plan, branch) if settings.match_apis else ""
         cancel.check()  # last chance: nothing is pushed for a stopped run
         base, existing = pr_base[c.repo.name], continued.get(c.repo.name)
         with timings.step(f"commit and push {c.repo.name}"):
@@ -804,14 +826,27 @@ def _commit_and_push(to_ship: list[Checkout], issues: list[Issue], plan: Plan, t
             pushed.append(c.repo.name)
         if existing:  # the issue was sent back while its PR is open: the push updated it
             changes.append(Change(c.repo.name, base, "update", f"Pushed more changes for {', '.join(keys_here)} after it "
-                                  f"was reopened.\n\n{per_issue}\n\n## Change\n{summary}\n\n{proven}{tested(c)}",
+                                  f"was reopened.\n\n{per_issue}\n\n## Change\n{summary}\n\n{together}{proven}{tested(c)}",
                                   existing["number"], existing["html_url"]))
         elif settings.publish == "branch":  # the developer opens the PR
             changes.append(Change(c.repo.name, base, "branch", url=compare_url(c.repo.github, base, branch)))
         else:
             changes.append(Change(c.repo.name, base, "new",
-                                  f"Resolves {links}\n\n{per_issue}\n\n## Change\n{summary}\n\n{proven}{tested(c)}"))
+                                  f"Resolves {links}\n\n{per_issue}\n\n## Change\n{summary}\n\n{together}{proven}{tested(c)}"))
     return changes
+
+
+def _together(c: Checkout, to_ship: list[Checkout], plan: Plan, branch: str) -> str:
+    """For a change in several repos: where the PRs of the others are, and the order to merge them in."""
+    others = [o.repo for o in to_ship if o is not c]
+    if not others:
+        return ""
+    line = "**Goes with:** " + ", ".join(f"[{r.github}]({pulls_url(r.github, branch)})" for r in others) + "."
+    shipped = {o.repo.name: o.repo.github for o in to_ship}
+    order = [shipped[name] for name in plan.merge_order if name in shipped]
+    if len(order) > 1:
+        line += f"\n**Merge order:** {' → '.join(f'`{r}`' for r in order)}: {plan.order_reason}"
+    return line + "\n\n"
 
 
 @dataclass

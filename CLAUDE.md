@@ -78,7 +78,9 @@ app.py builds everything (build_app); server.py dispatches to routes.ROUTES[(met
   base-branch baseline, `agent.py` runs the `claude` CLI, `limits.py` holds runs the Claude account's usage limits would
   cut off and waits for their reset, `sandbox.py` builds the bwrap command,
   `gitops.py` runs git (every command names its git dir and work tree), `workspace.py` holds a run's
-  folders and the self-heal loop that pipeline and review share.
+  folders and the self-heal loop that pipeline and review share, `self_review.py` has a session of its own
+  review a run's change (and what its repos call of each other) before it is pushed: its fixes go through
+  `heal`, and fixes that fail are undone (`gitops.restore`) so the change that passed ships.
 
 - **views/static/**: the signed-in pages work as one app. `app.js` loads links between them and their
   forms with fetch and swaps `<main data-app>`; every other script registers with `ShadowDev.mount(fn)`,
@@ -189,7 +191,7 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
 - Mocks patch names **where they are used**, so moving a function means updating the patch target:
   `services.accounts.{GitHub, Jira, check_token}`, `services.projects.{GitHub, jira_client, gitops}`,
   `services.runs.jira_client`, `services.run_queue.{process_issues, jira_client}`,
-  `services.privacy.{report_accounts, access_token}`, `services.poller.jira_client`, `services.releases.{jira_client, Slack}`,
+  `services.privacy.{report_accounts, access_token}`, `services.account_checks.{GitHub, Slack}`, `services.poller.jira_client`, `services.releases.{jira_client, Slack}`,
   `automation.pipeline.{ClaudeSession, Slack, send_mail}` (emails from releases too), `automation.review.{ClaudeSession, Slack}`,
   `services.reviews.{GitHub, Slack, address_review, fix_ci, fix_conflicts, review_pr}`, `services.notifications.Slack`,
   `services.outbox.{GitHub, jira_client, Slack}`, `services.slack_commands.{Slack, assistant, jira_client, GitHub}`.
@@ -197,10 +199,15 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
   `build_app` hands it `repositories/baselines.py` (results only, never output); tests clear it,
   store and all, in `setUp`. Tests that
   record Claude usage clear `limits.USAGE` the same way.
+- `clients/refusals.REFUSALS` (tokens a platform keeps refusing, not sent again) is global: `build_app` and
+  `server_base.Env` reset it (`AccountGuard.install`); a test that builds neither and counts refusals configures it.
+  A new client that sends a developer's token goes through `refusals.guarded`.
 - `tests/__init__.py` points `tempfile` at one folder that is deleted when the tests end; keep using
   `tempfile.mkdtemp()` in tests, never a fixed path.
 - Don't name a module under `shadowdev/` `test*.py`: unittest discovery would import it as a test.
-- Run the full suite after any change. It is fast and covers the security checks.
+- Run the full suite after any code change. It is fast and covers the security checks. A change only to
+  non-code files (Markdown docs, Docker and deploy files, the Makefile: what CI's `paths-ignore` skips) runs
+  no tests and no lint. A doc kept in step with code (`views/features.py` for FEATURES.md) is code.
 - CI (`.github/workflows/ci.yml`) has git, bwrap and prlimit but no `claude`: a test must not need it
   installed (patch `shadowdev.config.shutil.which` around `Config.from_env`). CI skips pushes that change
   only docs, Docker, deploy files or the Makefile (its `paths-ignore`); a test that starts reading one of

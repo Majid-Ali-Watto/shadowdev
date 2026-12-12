@@ -42,6 +42,7 @@ from .prompts import (
     ask_usable,
     ci_prompt,
     conflict_prompt,
+    cut_diff,
     fenced,
     fix_check,
     fix_prompt,
@@ -59,20 +60,12 @@ log = logging.getLogger("shadowdev")
 
 # Whose review comments are acted on: people with access to the repository, not any passer-by.
 REVIEWERS = {"OWNER", "MEMBER", "COLLABORATOR"}
-MAX_DIFF_CHARS = 200_000
 FAILED_CHECKS = {"failure", "timed_out", "startup_failure"}  # conclusions a change can fix
 FAILED_STATUSES = {"failure", "error"}
 MAX_LOG_BYTES = 20 * 1024**2  # a GitHub Actions job log bigger than this is not fetched
 MAX_LOG_CHARS = 12_000  # the end of each failed job's log, where the error is
 MAX_CI_CHARS = 40_000  # all failed checks together
 LOG_NOISE_RE = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z |\x1b\[[0-9;]*[A-Za-z]", re.MULTILINE)  # timestamps, colours
-
-
-def cut_diff(diff: str) -> str:
-    """A diff short enough for a prompt; a cut one says so, so Claude reads the rest in the files."""
-    if len(diff) <= MAX_DIFF_CHARS:
-        return diff
-    return diff[:MAX_DIFF_CHARS] + "\n… (the diff is cut here: read the rest in the files)"
 
 
 def waiting_threads(threads: list[dict], login: str) -> list[dict]:

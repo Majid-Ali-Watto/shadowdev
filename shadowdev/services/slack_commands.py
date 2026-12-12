@@ -168,7 +168,7 @@ class SlackCommands:
 
     def _poll_user(self, uid: int, now: float) -> int:
         user = self.users.loadable(uid)
-        if not (user and user.slack):
+        if not (user and user.slack) or user.slack.lost:  # a token Slack kept refusing is not sent again
             return 0
         try:
             answered = self._read(user, now)

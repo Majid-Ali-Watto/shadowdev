@@ -36,9 +36,9 @@ class SettingsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not a choice"):
             settings.from_form({"publish": "force-push"})
 
-    def test_told_in_slack_by_default_and_by_email_when_chosen(self):
+    def test_told_in_slack_by_default_failures_by_email_too_and_by_email_when_chosen(self):
         self.assertEqual((Settings().notify_decisions, Settings().notify_missing, Settings().notify_failures),
-                         ("slack", "slack", "slack"))
+                         ("slack", "slack", "both"))
         picked = settings.from_form({"notify_decisions": "both", "notify_missing": "email", "notify_failures": "none"})
         self.assertEqual([(kind, way) for kind in ("decisions", "missing", "failures") for way in ("slack", "email")
                           if picked.tells(kind, way)], [("decisions", "slack"), ("decisions", "email"), ("missing", "email")])

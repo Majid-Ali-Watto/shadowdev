@@ -14,6 +14,7 @@ from urllib.parse import urlencode
 from ..models.tokens import Tokens
 from ..models.user import Site
 from .jira import Jira
+from .refusals import REFUSALS
 from .rest import HTTPError, request, request_json
 
 AUTHORIZE_URL = "https://auth.atlassian.com/authorize"
@@ -83,15 +84,24 @@ _refresh_locks: dict[int, threading.Lock] = {}
 _refresh_locks_guard = threading.Lock()
 
 
+def jira_credential(jira_account_id: int) -> str:
+    """The refusals.key of a Jira account: its tokens rotate, so it is known by its ID."""
+    return f"jira:{jira_account_id}"
+
+
 def access_token(oauth: AtlassianOAuth, users, jira_account_id: int) -> Callable[[], str]:
     """The access token of one of a developer's Jira accounts, as a function. `users`
-    (UserRepository) keeps its tokens (jira_tokens/save_jira_tokens/mark_jira_lost). An expired access token is
+    (UserRepository) keeps its tokens (jira_tokens/save_jira_tokens). An expired access token is
     refreshed on use and the rotated refresh token saved. Each refresh token works once, so
-    refreshes for one account happen one at a time (its sites share the grant)."""
+    refreshes for one account happen one at a time (its sites share the grant). A grant Atlassian
+    keeps refusing is not asked for again (refusals.py) until the developer connects the account again."""
     with _refresh_locks_guard:
         lock = _refresh_locks.setdefault(jira_account_id, threading.Lock())
+    credential = jira_credential(jira_account_id)
 
     def access_token() -> str:
+        if REFUSALS.blocked(credential):
+            raise JiraAccessLost("Jira access expired or was revoked: connect the account again under Accounts")
         tokens = users.jira_tokens(jira_account_id)
         if tokens.expires_at - REFRESH_MARGIN_SECONDS > time.time():
             return tokens.access_token
@@ -102,9 +112,10 @@ def access_token(oauth: AtlassianOAuth, users, jira_account_id: int) -> Callable
                     tokens = oauth.refresh(tokens.refresh_token)
                 except HTTPError as e:
                     if e.status in (400, 401, 403):
-                        users.mark_jira_lost(jira_account_id)  # shown on the developer's page
-                        raise JiraAccessLost("Jira access expired or was revoked: sign in to ShadowDev again") from None
+                        REFUSALS.refused(credential)
+                        raise JiraAccessLost("Jira access expired or was revoked: connect the account again under Accounts") from None
                     raise
+                REFUSALS.accepted(credential)
                 users.save_jira_tokens(jira_account_id, tokens)
             return tokens.access_token
 
@@ -113,7 +124,7 @@ def access_token(oauth: AtlassianOAuth, users, jira_account_id: int) -> Callable
 
 def jira_client(oauth: AtlassianOAuth, users, jira_account_id: int, cloud_id: str) -> Jira:
     """Jira on one site, acting as one of a developer's Jira accounts."""
-    return Jira(jira_api_base(cloud_id), access_token(oauth, users, jira_account_id))
+    return Jira(jira_api_base(cloud_id), access_token(oauth, users, jira_account_id), jira_credential(jira_account_id))
 
 
 def rfc3339(timestamp: float) -> str:

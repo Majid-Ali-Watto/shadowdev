@@ -37,6 +37,8 @@ SECTIONS = [
         ("Bugs.", "Root cause on the ticket, a regression test that fails without the fix, the fix version set."),
         ("Tasks and stories.", "An implementation plan on the ticket, then the change."),
         ("Several repos.", "One run changes frontend and backend, with a PR in each; or only the repos you tick."),
+        ("Reviewed first.", "Before pushing, a strict reviewer reads the change; what it finds is fixed and tested again."),
+        ("APIs matched.", "Across repos, what one calls of another must still match; each PR says which to merge first."),
         ("Your conventions.", "Follows each repo's CLAUDE.md, AGENTS.md, Copilot, Cursor and other AI rules."),
         ("Sent back.", "Comment on a ticket after its PR and it works again, updating the same PR."),
         ("Retry or resume.", "A failed run starts again in one click, or goes on from the analysis it kept."),
@@ -96,6 +98,8 @@ SECTIONS = [
         ("Many accounts.", "Office and personal Jira, GitHub and Claude; each project picks its own."),
         ("Usage limits.", "Holds runs before a Claude limit cuts them off and resumes after the reset."),
         ("Switch Claude.", "Or carries on with your other Claude account, conversation included."),
+        ("Refused tokens.", "A token Jira, GitHub, Slack or Claude keeps refusing is set aside and you are told; "
+                            "GitHub expiry is warned a week ahead."),
         ("Shared projects.", "Add one by pasting repo URLs and Jira keys; teammates join with their own accounts."),
     ]),
     ("For the admin", "", [

@@ -50,13 +50,15 @@ class Settings:
     ask_questions: bool = True  # ask the reporter, on the ticket, what only they can say (expected behaviour)
     ask_developer: bool = True  # ask the developer a costly technical decision the code can't settle
     regression_tests: bool = True  # a bug fix comes with a test that fails without it
+    self_review: bool = True  # before pushing, its change is read as a strict reviewer would, and what is found fixed
+    match_apis: bool = True  # in a project of several repos: what one calls of another must still match; PRs say which to merge first
     continue_reopened: bool = True  # work again on an issue sent back after its PRs
     switch_claude: bool = False  # at the Claude account's usage limit, go on with another of the developer's
     # Telling the developer what needs them, each kind its own way (NOTIFY_CHOICES): in their Slack direct
     # messages (when they connected Slack), by email (to User.email_for), both, or neither (only their page).
     notify_decisions: str = "slack"  # a run's technical questions for them (ask_developer)
     notify_missing: str = "slack"  # tickets the status rules hold, and what they miss
-    notify_failures: str = "slack"  # a run that failed (not one they stopped)
+    notify_failures: str = "both"  # a run that failed (not one they stopped), and a token set aside (clients/refusals.py)
     notify_address: str = ""  # the address they typed for this project; empty: one of their accounts'
     # Runs: this project's own share of the developer's runs at the same time (Limits.max_parallel_runs).
     parallel_runs: str = "5"  # of this project's runs at the same time; more wait their turn

@@ -21,6 +21,11 @@ LIMIT_GROUPS = (
         ("claude_timeout_minutes", "min", "One Claude call is stopped after this long."),
         ("command_timeout_minutes", "min", "One setup or test command is stopped after this long."),
     )),
+    ("Refused tokens", (
+        ("token_retries", "tries", "A token Jira, GitHub, Slack or Claude refuses this many times in a row is not used "
+                                   "again until you save it again; you are told the way you chose for failed runs."),
+        ("token_retry_minutes", "min", "Or once it is still refused this long after it was first refused, however few tries."),
+    )),
 )
 _DEFAULT = Limits()
 

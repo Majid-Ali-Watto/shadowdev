@@ -36,6 +36,7 @@ ME = "acc-majid"
 BUGGY = "def add(a, b):\n    return a - b\n"
 WRONG_FIX = "def add(a, b):\n    return a * b\n"
 RIGHT_FIX = "def add(a, b):\n    return a + b\n"
+INT_FIX = "def add(a, b):\n    return int(a) + int(b)\n"
 # The fix adds this test; it is new, so it must pass.
 NEW_TEST = "from calc import add\n\ndef test_add():\n    assert add(2, 3) == 5, f'add(2, 3) == {add(2, 3)}'\n"
 # Already failing on the release branch: must not block the fix.
@@ -76,6 +77,7 @@ class FakeClaude:
     version of calc.py, and creates a new test file."""
 
     instances = []
+    reviewers = []  # the sessions that reviewed a change
 
     def __init__(self, cwd, env, fixes, model=None, effort=None, **kw):
         self.cwd = cwd
@@ -96,9 +98,17 @@ class FakeClaude:
     developer_questions = []  # for the developer, when it may ask them
     repos = ["app"]  # the repos it finds the fix needs
     assumptions = []  # what it decided that the issue left open
+    findings = []  # what its review of the change finds
+    merge_order = []  # the repos, in the order its review says to merge them
+    order_reason = ""
 
     def ask(self, prompt, tools, schema):
         self.prompts.append((prompt, tools))
+        if "findings" in schema["properties"]:
+            if len(self.prompts) == 1:  # a session of its own, which only reviews: kept apart from the working one
+                FakeClaude.instances.remove(self)
+                FakeClaude.reviewers.append(self)
+            return {"findings": self.findings, "merge_order": self.merge_order, "order_reason": self.order_reason}
         if "tests" in schema["properties"]:
             return {"tests": self.regression_tests, "reason": "" if self.regression_tests else "This area has no test harness to use."}
         if "issues" in schema["properties"]:
@@ -111,6 +121,16 @@ class FakeClaude:
         (self.cwd / "app" / "calc.py").write_text(self.fixes.pop(0))
         (self.cwd / "app" / "test_add.py").write_text(self.new_test)
         return {"summary": "Changed add() to use + instead of -, and added a test for it."}
+
+
+class ChangesDocsToo(FakeClaude):
+    """Each change also edits the docs repo."""
+
+    def ask(self, prompt, tools, schema):
+        result = super().ask(prompt, tools, schema)
+        if "summary" in result:
+            (self.cwd / "docs" / "README").write_text("docs: add() adds\n")
+        return result
 
 
 class PipelineTest(unittest.TestCase):
@@ -154,8 +174,10 @@ class PipelineTest(unittest.TestCase):
         self.github.can_push.return_value = True
         self.github.create_pr.return_value = "https://github.com/o/r/pull/1"
         FakeClaude.instances = []
+        FakeClaude.reviewers = []
         FakeClaude.regression_tests, FakeClaude.new_test, FakeClaude.questions = ["app/test_add.py"], NEW_TEST, []
         FakeClaude.developer_questions, FakeClaude.assumptions, FakeClaude.repos = [], [], ["app"]
+        FakeClaude.findings, FakeClaude.merge_order, FakeClaude.order_reason = [], [], ""
         # The model is chosen by a rating of the issue; here it is rated "standard" unless a test says otherwise.
         self.choose_model = pipeline.choose_model
         patcher = mock.patch.object(pipeline, "choose_model", lambda session, issues, note, label: ("sonnet", "high"))
@@ -185,8 +207,9 @@ class PipelineTest(unittest.TestCase):
         """"GitHub" is the local bare repos: acme/app -> <tmp>/app.git."""
         return mock.patch.object(pipeline.gitops, "repo_url", lambda owner_repo: str(self.tmp / f"{owner_repo.split('/')[1]}.git"))
 
-    def run_pipeline(self, fixes, keys=("PROJ-1",), **kw):
-        with mock.patch.object(pipeline, "ClaudeSession", lambda cwd, env, **kw: FakeClaude(cwd, env, fixes, **kw)), \
+    def run_pipeline(self, fixes, keys=("PROJ-1",), claude=None, **kw):
+        fake = claude or FakeClaude
+        with mock.patch.object(pipeline, "ClaudeSession", lambda cwd, env, **kw: fake(cwd, env, fixes, **kw)), \
              self.local_github():
             return pipeline.process_issues(list(keys), self.project, self.actor, self.cfg, self.jira, self.github, **kw)
 
@@ -254,6 +277,102 @@ class PipelineTest(unittest.TestCase):
         # A repeat webhook for the same bug is a no-op.
         self.assertEqual(self.run_pipeline([])[0], "skipped")
         self.assertEqual(len(FakeClaude.instances), 1)
+
+    def test_what_the_review_of_the_change_finds_is_fixed_and_tested_before_it_is_pushed(self):
+        FakeClaude.findings = [{"repo": "app", "path": "calc.py",
+                                "problem": "add() gets strings from the form; convert them to numbers first."}]
+        status, message = self.run_pipeline([RIGHT_FIX, INT_FIX])
+        self.assertEqual(status, "done", message)
+        self.assertEqual(sh(self.app_origin, "git", "show", "PROJ-1:calc.py") + "\n", INT_FIX)
+        # A session of its own reads the change, read-only: the diff, and both sides of what one repo calls of another.
+        reviewer, = FakeClaude.reviewers
+        prompt, tools = reviewer.prompts[0]
+        self.assertEqual(tools, "Read,Glob,Grep")
+        self.assertIn('<diff repo="app">', prompt)
+        self.assertIn("+    return a + b", prompt)
+        self.assertIn('<issue key="PROJ-1" type="Bug">', prompt)
+        self.assertIn("The repositories work together", prompt)
+        # The session that made the change fixes it, and the tests run again.
+        claude, = FakeClaude.instances
+        fix = next(p for p, _ in claude.prompts if p.startswith("A careful review of your change"))
+        self.assertIn("- app/calc.py: add() gets strings from the form", fix)
+        body = self.github.create_pr.call_args.kwargs["body"]
+        self.assertNotIn("Open points", body)
+        self.assertNotIn("Goes with", body)  # one repo changed
+        self.assertEqual(self.code_left_on_server(), [])
+
+    def test_a_review_fix_that_fails_the_tests_is_undone_and_listed_for_the_reviewers(self):
+        class AddsAFile(FakeClaude):
+            def ask(self, prompt, tools, schema):
+                if prompt.startswith("A careful review"):
+                    (self.cwd / "app" / "helpers.py").write_text("x = 1\n")
+                return super().ask(prompt, tools, schema)
+
+        FakeClaude.findings = [{"repo": "app", "path": "calc.py",
+                                "problem": "add() should multiply here, as the pricing rules say."}]
+        status, message = self.run_pipeline([RIGHT_FIX, WRONG_FIX, WRONG_FIX, WRONG_FIX], claude=AddsAFile)
+        self.assertEqual(status, "done", message)
+        # The change that passed the tests is what ships, without what the failed fix added.
+        self.assertEqual(sh(self.app_origin, "git", "show", "PROJ-1:calc.py") + "\n", RIGHT_FIX)
+        self.assertNotIn("helpers.py", sh(self.app_origin, "git", "ls-tree", "--name-only", "PROJ-1"))
+        body = self.github.create_pr.call_args.kwargs["body"]
+        self.assertIn("**Open points** (for review):\n- `app/calc.py`: add() should multiply here", body)
+        self.assertIn("**Regression test:** fails without the fix", body)  # proven on what ships
+
+    def test_what_the_review_finds_in_a_repo_left_out_is_listed_not_changed(self):
+        FakeClaude.findings = [{"repo": "docs", "path": "README", "problem": "The README still says add() subtracts."}]
+        status, message = self.run_pipeline([RIGHT_FIX], only=("app",))
+        self.assertEqual(status, "done", message)
+        claude, = FakeClaude.instances
+        self.assertFalse([p for p, _ in claude.prompts if p.startswith("A careful review")])
+        self.assertIn("- `docs/README`: The README still says add() subtracts.",
+                      self.github.create_pr.call_args.kwargs["body"])
+
+    def test_a_change_in_two_repos_links_its_prs_and_says_which_to_merge_first(self):
+        docs = dataclasses.replace(self.project.repos[1], setup="", test="")
+        self.project = dataclasses.replace(self.project, repos=(self.project.repos[0], docs))
+        FakeClaude.repos = ["app", "docs"]
+        FakeClaude.merge_order, FakeClaude.order_reason = ["docs", "app"], "The app reads the format the docs define."
+        status, message = self.run_pipeline([RIGHT_FIX], claude=ChangesDocsToo)
+        self.assertEqual(status, "done", message)
+        bodies = {c.args[0]: c.kwargs["body"] for c in self.github.create_pr.call_args_list}
+        self.assertEqual(sorted(bodies), ["acme/app", "acme/docs"])
+        self.assertIn("**Goes with:** [acme/docs](https://github.com/acme/docs/pulls?q=is%3Apr%20head%3APROJ-1).",
+                      bodies["acme/app"])
+        self.assertIn("**Goes with:** [acme/app](https://github.com/acme/app/pulls?q=is%3Apr%20head%3APROJ-1).",
+                      bodies["acme/docs"])
+        for body in bodies.values():
+            self.assertIn("**Merge order:** `acme/docs` → `acme/app`: The app reads the format the docs define.", body)
+        self.assertIn('<diff repo="docs">', FakeClaude.reviewers[0].prompts[0][0])
+
+    def test_each_review_follows_its_switch_and_with_both_off_nothing_reviews(self):
+        FakeClaude.merge_order, FakeClaude.order_reason = ["docs", "app"], "The app reads the format the docs define."
+        self.with_settings(match_apis=False)
+        self.assertEqual(self.run_pipeline([RIGHT_FIX])[0], "done")
+        prompt = FakeClaude.reviewers[-1].prompts[0][0]
+        self.assertIn("Does it do what the issues ask", prompt)
+        self.assertNotIn("The repositories work together", prompt)
+
+        self.with_settings(self_review=False)
+        self.assertEqual(self.run_pipeline([RIGHT_FIX], keys=("PROJ-2",))[0], "done")
+        prompt = FakeClaude.reviewers[-1].prompts[0][0]
+        self.assertNotIn("Does it do what the issues ask", prompt)
+        self.assertIn("The repositories work together", prompt)
+
+        # Both off: no review, no fixes, and PRs in two repos don't name each other.
+        docs = dataclasses.replace(self.project.repos[1], setup="", test="")
+        self.project = dataclasses.replace(self.project, repos=(self.project.repos[0], docs))
+        FakeClaude.repos = ["app", "docs"]
+        FakeClaude.findings = [{"repo": "app", "path": "calc.py", "problem": "add() should multiply, as pricing says."}]
+        self.with_settings(self_review=False, match_apis=False)
+        self.github.create_pr.reset_mock()
+        status, message = self.run_pipeline([RIGHT_FIX], keys=("PROJ-3",), claude=ChangesDocsToo)
+        self.assertEqual(status, "done", message)
+        self.assertEqual(len(FakeClaude.reviewers), 2)
+        self.assertEqual(sh(self.app_origin, "git", "show", "PROJ-3:calc.py") + "\n", RIGHT_FIX)
+        for c in self.github.create_pr.call_args_list:
+            self.assertNotIn("Goes with", c.kwargs["body"])
+            self.assertNotIn("Merge order", c.kwargs["body"])
 
     def test_a_change_with_a_credential_is_sent_back_and_never_pushed(self):
         FakeClaude.new_test = NEW_TEST + "API_TOKEN = 'ghp_" + "Z9" * 18 + "'\n"

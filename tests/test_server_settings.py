@@ -190,11 +190,12 @@ class SettingsWebTest(WebTest):
         self.assertNotIn("sec<", page)  # every time is in minutes
         form = {"csrf": csrf, "jira_polling": "on", "jira_poll_minutes": "5", "github_poll_minutes": "0.5", "slack_poll_minutes": "1.5",
                 "review_quiet_minutes": "1", "claude_timeout_minutes": "45", "command_timeout_minutes": "20",
-                "max_parallel_runs": "2", "max_fix_attempts": "4"}
+                "max_parallel_runs": "2", "max_fix_attempts": "4", "token_retries": "5", "token_retry_minutes": "30"}
         self.assertEqual(self.request("POST", "/limits", form)[1], "/?ok=limits")
         self.assertEqual(self.me().limits, Limits(
             jira_polling=True, jira_poll_minutes=5, github_poll_minutes=0.5, slack_poll_minutes=1.5, review_quiet_minutes=1,
-            claude_timeout_minutes=45, command_timeout_minutes=20, max_parallel_runs=2, max_fix_attempts=4))
+            claude_timeout_minutes=45, command_timeout_minutes=20, max_parallel_runs=2, max_fix_attempts=4,
+            token_retries=5, token_retry_minutes=30))
         status, _, body = self.request("POST", "/limits", {**form, "max_parallel_runs": "50"})
         self.assertEqual(status, 400)
         self.assertIn("Runs at the same time must be a whole number from 1 to 20.", html.unescape(body))
@@ -235,7 +236,7 @@ class SettingsWebTest(WebTest):
     def test_lost_jira_access_and_expiring_github_tokens_are_pointed_out(self):
         self.sign_in()
         me = self.me()
-        self.users.mark_jira_lost(me.jira_accounts[0].id)
+        self.users.mark_lost("jira", me.jira_accounts[0].id)
         self.github.user_and_expiry.side_effect = lambda: (self.github.user(), time.time() + 3 * 86400 + 60)
         self.request("POST", "/github", {"csrf": self.csrf(), "github_token": "ghp_x"})
         page = self.request("GET", "/")[2]

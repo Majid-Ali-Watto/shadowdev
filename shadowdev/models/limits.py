@@ -14,11 +14,13 @@ MINUTES = {
     "review_quiet_minutes": (0, 60),
     "claude_timeout_minutes": (1, 240),
     "command_timeout_minutes": (1, 240),
+    "token_retry_minutes": (1, 7 * 24 * 60),
 }
 # (minimum, maximum) of each count.
 COUNTS = {
     "max_parallel_runs": (1, 20),
     "max_fix_attempts": (1, 10),
+    "token_retries": (1, 20),
 }
 BOUNDS = {**MINUTES, **COUNTS}
 MINUTES_RE = re.compile(r"\d{1,4}(\.\d{1,2})?")  # up to two decimals: 0.25 is 15 seconds
@@ -36,6 +38,10 @@ class Limits:
     command_timeout_minutes: float = 30  # one setup or test command is killed after this
     max_parallel_runs: int = 5  # of this developer's runs at the same time; more wait their turn
     max_fix_attempts: int = 3  # test runs of a change before the run gives up
+    # A token a platform refuses this many times in a row, or still refuses this long after it first did, is not
+    # sent again until it is saved again (clients/refusals.py).
+    token_retries: int = 3
+    token_retry_minutes: float = 60
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), sort_keys=True)
@@ -75,6 +81,8 @@ LABELS = {
     "command_timeout_minutes": "Setup and test command timeout",
     "max_parallel_runs": "Runs at the same time",
     "max_fix_attempts": "Fix attempts",
+    "token_retries": "Tries with a refused token",
+    "token_retry_minutes": "Time to keep trying a refused token",
 }
 
 

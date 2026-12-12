@@ -104,8 +104,8 @@ class Outbox:
                     break
                 user, project = self.users.loadable(user_id), self.projects.get(project_id)
                 actor = user.actor(project_id) if user and project else None
-                if actor and (user.paused or not actor.settings.at_work(now)):
-                    continue
+                if actor and (user.paused or not actor.settings.at_work(now) or user.lost_account(project_id)):
+                    continue  # a lost account (clients/refusals.py): it waits, unsent, until it is saved again
                 if not actor:
                     log.info("dropped %d thing(s) waiting for working hours: the developer left the project, or "
                              "its accounts are gone", len(rows))

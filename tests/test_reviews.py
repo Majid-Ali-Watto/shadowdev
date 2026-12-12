@@ -381,6 +381,18 @@ class WatcherTest(unittest.TestCase):
         self.slack.replies.return_value = []
         self.assertEqual(self.poll(), [])
         self.assertEqual(self.slack.replies.call_args.args[2], "1800000040.000100")
+        # A review asked for while the GitHub token is set aside (clients/refusals.py) waits, unsent and unlogged.
+        self.slack.history.return_value = [
+            {"user": "U0000SARA0", "ts": "1800000050.000100", "text": f"<@{MY_SLACK}> please review https://github.com/acme/fe/pull/15"}]
+        github_id = self.app.users.get(self.me).github_accounts[0].id
+        self.app.users.mark_lost("github", github_id)
+        with mock.patch.object(reviews.ReviewWatcher, "_start_review") as start:
+            self.poll()
+            self.poll()
+        start.assert_not_called()
+        self.assertEqual([r["number"] for r in self.reviews.in_state("requested")], [15])  # kept for later
+        self.reviews.finish(self.reviews.in_state("requested")[0]["id"], "closed")
+        self.slack.history.return_value = []
         # A paused developer is not watched.
         self.app.users.set_paused(self.me, True)
         self.slack.replies.reset_mock()

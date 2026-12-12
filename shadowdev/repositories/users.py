@@ -129,11 +129,6 @@ class UserRepository:
                          (self.db.encrypt(tokens.access_token), self.db.encrypt(tokens.refresh_token), tokens.expires_at,
                           jira_account_id))
 
-    def mark_jira_lost(self, jira_account_id: int) -> None:
-        """Atlassian refused the account's grant: its developer is told to sign in again, on their page."""
-        with closing(self.db.connect()) as conn, conn:
-            conn.execute("UPDATE jira_accounts SET lost = 1 WHERE id = ?", (jira_account_id,))
-
     def owner_of(self, account_id: str) -> int | None:
         """The developer an Atlassian account belongs to."""
         with closing(self.db.connect()) as conn:
@@ -151,7 +146,8 @@ class UserRepository:
                 "INSERT INTO github_accounts (user_id, label, login, token, git_name, git_email, expires) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT (user_id, login) DO UPDATE SET label = excluded.label, token = excluded.token, "
-                "git_name = excluded.git_name, git_email = excluded.git_email, expires = excluded.expires RETURNING id",
+                "git_name = excluded.git_name, git_email = excluded.git_email, expires = excluded.expires, lost = 0, "
+                "warned = 0 RETURNING id",
                 (user_id, label, login, self.db.encrypt(token), git_name, git_email, expires)).fetchone()[0]
 
     def save_claude(self, user_id: int, label: str, token: str, config_key: str) -> int:
@@ -160,15 +156,32 @@ class UserRepository:
         with closing(self.db.connect()) as conn, conn:
             return conn.execute(
                 "INSERT INTO claude_accounts (user_id, label, token, config_key) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT (user_id, label) DO UPDATE SET token = excluded.token RETURNING id",
+                "ON CONFLICT (user_id, label) DO UPDATE SET token = excluded.token, lost = 0 RETURNING id",
                 (user_id, label, self.db.encrypt(token), config_key)).fetchone()[0]
+
+    def set_github_expires(self, github_account_id: int, expires: float) -> None:
+        """When GitHub now says the account's token expires (0: never)."""
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("UPDATE github_accounts SET expires = ? WHERE id = ?", (expires, github_account_id))
+
+    def mark_github_warned(self, github_account_id: int, expires: float) -> None:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("UPDATE github_accounts SET warned = ? WHERE id = ?", (expires, github_account_id))
+
+    def mark_lost(self, kind: str, account_id: int) -> None:
+        """Its platform kept refusing the account (clients/refusals.py): `kind` "jira", "github" or
+        "claude" with the account's ID, or "slack" with the developer's. Saving it again clears it."""
+        table, column = {"jira": ("jira_accounts", "id"), "github": ("github_accounts", "id"),
+                         "claude": ("claude_accounts", "id"), "slack": ("slack_accounts", "user_id")}[kind]
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute(f"UPDATE {table} SET lost = 1 WHERE {column} = ?", (account_id,))  # noqa: S608 (fixed names above)
 
     def save_slack(self, user_id: int, token: str, slack_user_id: str, team: str) -> None:
         """The developer's one Slack account; saving again replaces it."""
         with closing(self.db.connect()) as conn, conn:
             conn.execute("INSERT INTO slack_accounts (user_id, token, slack_user_id, team) VALUES (?, ?, ?, ?) "
                          "ON CONFLICT (user_id) DO UPDATE SET token = excluded.token, "
-                         "slack_user_id = excluded.slack_user_id, team = excluded.team, commands_seen = ''",
+                         "slack_user_id = excluded.slack_user_id, team = excluded.team, commands_seen = '', lost = 0",
                          (user_id, self.db.encrypt(token), slack_user_id, team))
 
     def commands_seen(self, user_id: int) -> str:
@@ -249,14 +262,14 @@ class UserRepository:
                                  bool(j["lost"]))
                      for j in conn.execute("SELECT * FROM jira_accounts WHERE user_id = ? ORDER BY id", (uid,)))
         github = tuple(GitHubAccount(g["id"], g["label"], g["login"], self.db.decrypt(g["token"]), g["git_name"], g["git_email"],
-                                     g["expires"])
+                                     g["expires"], bool(g["lost"]), g["warned"])
                        for g in conn.execute("SELECT * FROM github_accounts WHERE user_id = ? ORDER BY id", (uid,)))
-        claude = tuple(ClaudeAccount(c["id"], c["label"], self.db.decrypt(c["token"]), c["config_key"])
+        claude = tuple(ClaudeAccount(c["id"], c["label"], self.db.decrypt(c["token"]), c["config_key"], bool(c["lost"]))
                        for c in conn.execute("SELECT * FROM claude_accounts WHERE user_id = ? ORDER BY id", (uid,)))
         subs = {s["project_id"]: subscription_of(s)
                 for s in conn.execute("SELECT * FROM subscriptions WHERE user_id = ?", (uid,))}
         s = conn.execute("SELECT * FROM slack_accounts WHERE user_id = ?", (uid,)).fetchone()
-        slack = SlackAccount(self.db.decrypt(s["token"]), s["slack_user_id"], s["team"]) if s else None
+        slack = SlackAccount(self.db.decrypt(s["token"]), s["slack_user_id"], s["team"], bool(s["lost"])) if s else None
         return User(uid, row["display_name"], row["email"], bool(row["paused"]), jira, github, claude, subs, slack,
                     Limits.from_json(row["limits"]))
 

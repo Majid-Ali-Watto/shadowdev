@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from shadowdev.clients import atlassian
 from shadowdev.clients.atlassian import AtlassianOAuth, JiraAccessLost, jira_client
+from shadowdev.clients.refusals import REFUSALS
 from shadowdev.clients.rest import HTTPError
 from shadowdev.models.tokens import Tokens
 
@@ -17,9 +18,6 @@ class FakeUsers:
 
     def jira_tokens(self, account_id):
         return self.tokens
-
-    def mark_jira_lost(self, account_id):
-        self.lost = account_id
 
     def save_jira_tokens(self, account_id, tokens):
         self.tokens = tokens
@@ -100,12 +98,16 @@ class JiraClientTest(unittest.TestCase):
                 t.join()
         self.assertEqual(oauth.refresh.call_count, 1)
 
-    def test_revoked_grant_asks_to_sign_in_again(self):
+    def test_a_revoked_grant_asks_to_connect_again_and_is_not_asked_for_again_after_three_refusals(self):
+        REFUSALS.configure(lambda credential: (3, 3600), lambda credential: None)
         oauth = mock.Mock()
         oauth.refresh.side_effect = HTTPError("invalid_grant", 403)
         jira = jira_client(oauth, FakeUsers(Tokens("stale", "r1", 0)), 3, "cloud-1")
-        with self.assertRaisesRegex(JiraAccessLost, "sign in to ShadowDev again"):
-            jira.myself()
+        for _ in range(4):
+            with self.assertRaisesRegex(JiraAccessLost, "connect the account again under Accounts"):
+                jira.myself()
+        self.assertEqual(oauth.refresh.call_count, 3)
+        self.assertTrue(REFUSALS.blocked("jira:3"))
 
 
 class RestTest(unittest.TestCase):

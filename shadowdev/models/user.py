@@ -35,7 +35,7 @@ class JiraAccount:
     display_name: str
     email: str  # may be empty: Atlassian hides it under some privacy settings
     sites: tuple[Site, ...]
-    lost: bool = False  # Atlassian refused its grant (expired or revoked): the developer must sign in again
+    lost: bool = False  # Atlassian or Jira kept refusing it (clients/refusals.py): the developer must connect it again
 
     def can_reach(self, cloud_id: str) -> bool:
         return any(s.cloud_id == cloud_id for s in self.sites)
@@ -49,10 +49,14 @@ class GitHubAccount:
     token: str = field(repr=False)  # never in a log line or an error
     git_name: str  # commit author
     git_email: str
-    expires: float = 0  # when the token expires, as GitHub said when it was saved; 0: never, or not said
+    expires: float = 0  # when the token expires, as GitHub last said (services/account_checks.py); 0: never, or not said
+    lost: bool = False  # GitHub kept refusing the token (clients/refusals.py): not sent until a new one is saved
+    warned: float = 0  # the `expires` the developer was told is near
 
     def expiry_warning(self, now: float | None = None) -> str:
-        """"" unless the token has expired or does within EXPIRES_SOON."""
+        """"" unless the token was refused, has expired or does within EXPIRES_SOON."""
+        if self.lost:
+            return "token was refused"
         left = self.expires - (time.time() if now is None else now) if self.expires else EXPIRES_SOON + 1
         if left <= 0:
             return "token expired"
@@ -66,6 +70,7 @@ class ClaudeAccount:
     label: str
     token: str = field(repr=False)  # `claude setup-token` OAuth token, or an Anthropic API key
     config_key: str  # its own Claude config directory, data/claude/<config_key>
+    lost: bool = False  # Claude kept refusing the token (clients/refusals.py): no run uses it until a new one is saved
 
 
 @dataclass(frozen=True)
@@ -74,6 +79,7 @@ class SlackAccount:
     token: str = field(repr=False)  # xoxp-…
     user_id: str  # Slack member ID, as in <@U012ABC> mentions
     team: str  # the workspace's name
+    lost: bool = False  # Slack kept refusing the token (clients/refusals.py): not sent until it is saved again
 
 
 @dataclass(frozen=True)
@@ -163,6 +169,16 @@ class User:
         spares = tuple(a for a in self.claude_accounts if a.id != claude.id) if sub.settings.switch_claude else ()
         return Actor(self.id, self.display_name, jira.account_id, github, claude, sub.mode, sub.base_branches, self.slack,
                      sub.settings, spares, self.email_for(sub)[0])
+
+    def lost_account(self, project_id: int) -> str:
+        """The account of the project's subscription whose platform kept refusing it, in words; "" when none."""
+        sub = self.subscriptions.get(project_id)
+        if not sub:
+            return ""
+        jira, github, claude = self.jira(sub.jira_account_id), self.github(sub.github_account_id), self.claude(sub.claude_account_id)
+        found = ((jira, lambda a: f"the Jira access of {a.display_name}"), (github, lambda a: f"the GitHub token {a.label}"),
+                 (claude, lambda a: f"the Claude token {a.label}"))
+        return next((name(account) for account, name in found if account and account.lost), "")
 
     def email_for(self, sub: Subscription) -> tuple[str, str]:
         """(address, where it is from) the developer is emailed at about a project: the one they typed

@@ -147,6 +147,10 @@ address. With nginx, `client_max_body_size`, `client_header_timeout` and `client
 
 ## Backups and the key
 
+Each schema change upgrades the database in place on the first start of the new version, and an
+upgrade can't be undone: `make backup` before updating ShadowDev (schema 26 added the accounts'
+refused-token flags).
+
 `make backup` copies the database to `data/backups/`, safe while the server runs. A backup is
 readable only by ShadowDev's user, its tokens stay encrypted with `SHADOWDEV_SECRET_KEY`, and
 ShadowDev deletes it after 7 days, and at once when a developer is erased, so nothing removed lives

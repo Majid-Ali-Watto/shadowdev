@@ -14,6 +14,7 @@ from .repositories.reviews import ReviewRepository
 from .repositories.runs import RunRepository
 from .repositories.sessions import SessionRepository
 from .repositories.users import UserRepository
+from .services.account_checks import AccountChecker, AccountGuard
 from .services.accounts import AccountService
 from .services.notifications import NotificationTests
 from .services.outbox import Outbox
@@ -43,6 +44,7 @@ class App:
     run_service: RunService
     webhooks: WebhookService
     privacy: PrivacyReporter
+    account_checks: AccountChecker
     poller: Poller
     releases: ReleaseMover
     reviews: ReviewRepository
@@ -68,6 +70,7 @@ def build_app(cfg: Config, oauth: AtlassianOAuth | None = None, queue: RunQueue 
     oauth = oauth or AtlassianOAuth(cfg.atlassian_client_id, cfg.atlassian_client_secret, cfg.oauth_redirect_uri)
     reviews, held, command_log = ReviewRepository(db), HeldRepository(db), CommandLog(db)
     verify.BASELINES.use(BaselineRepository(db))  # baselines measured before a restart are not measured again
+    AccountGuard(cfg, users).install()  # tokens that keep being refused are not sent again
     queue = queue or RunQueue(cfg, users, projects, runs, oauth, reviews, held=held)
     accounts = AccountService(cfg, users, oauth, queue)
     run_service = RunService(users, projects, oauth, queue, runs)
@@ -78,7 +81,7 @@ def build_app(cfg: Config, oauth: AtlassianOAuth | None = None, queue: RunQueue 
         run_service=run_service, commands=SlackCommands(cfg, users, projects, oauth, reviews, runs, run_service, command_log),
         command_log=command_log,
         webhooks=WebhookService(cfg, users, projects, runs, queue),
-        privacy=PrivacyReporter(users, oauth, accounts),
+        privacy=PrivacyReporter(users, oauth, accounts), account_checks=AccountChecker(cfg, users),
         poller=Poller(users, projects, oauth, queue), releases=ReleaseMover(cfg, users, projects, oauth),
         reviews=reviews, watcher=ReviewWatcher(cfg, users, projects, reviews, queue, held),
         notification_tests=NotificationTests(cfg, users, projects),

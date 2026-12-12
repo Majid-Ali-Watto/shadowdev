@@ -31,6 +31,7 @@ ShadowDev/
 │   │   └── baselines.py   baseline test results kept across restarts (automation/verify.Baselines)
 │   ├── services/          business logic; raise UserError for problems shown to the developer
 │   │   ├── accounts.py    sign-in, connect/remove Jira, GitHub and Claude accounts, pause, delete
+│   │   ├── account_checks.py  tokens that keep being refused (marked lost, told), GitHub expiry daily, refused runs
 │   │   ├── projects.py    add/edit/delete projects, join/leave them
 │   │   ├── runs.py        run issues by hand, stop a run
 │   │   ├── run_queue.py   the pool of parallel runs: a Job per issue or group of issues, what ends each one
@@ -71,10 +72,12 @@ ShadowDev/
 │   │   ├── assets/        logo.jpg (inlined as a data: URI by components.LOGO)
 │   │   └── static/        style.css and the scripts (inlined with the page's CSP nonce); app.js moves
 │   │                      between the signed-in pages and sends their forms without reloading
-│   ├── clients/           atlassian.py (Jira OAuth sign-in), jira.py, github.py, slack.py, rest.py
+│   ├── clients/           atlassian.py (Jira OAuth sign-in), jira.py, github.py, slack.py, rest.py,
+│   │                      refusals.py (tokens a platform keeps refusing are not sent again)
 │   └── automation/        working on one issue
 │       ├── pipeline.py    analyse → change → test → PR
 │       ├── review.py      address review comments and failing CI on its PRs; review a colleague's PR
+│       ├── self_review.py a run's change read by a reviewer before it is pushed, across its repos too; fixed or undone
 │       ├── prompts.py     what Claude is asked, and checks that its answers are usable
 │       ├── guidance.py    the instruction files each repo keeps for AI tools
 │       ├── verify.py      sandboxed setup/test commands, JUnit results, base-branch baselines

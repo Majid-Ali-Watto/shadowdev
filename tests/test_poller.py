@@ -149,14 +149,16 @@ class LimitsTest(unittest.TestCase):
         form = {"jira_polling": "on", "jira_poll_minutes": "5", "github_poll_minutes": "0.5", "slack_poll_minutes": "1.5",
                 "review_quiet_minutes": "0",
                 "claude_timeout_minutes": "60", "command_timeout_minutes": "10", "max_parallel_runs": "2",
-                "max_fix_attempts": "4"}
+                "max_fix_attempts": "4", "token_retries": "2", "token_retry_minutes": "120"}
         self.assertEqual(limits.from_form(form), Limits(
             jira_polling=True, jira_poll_minutes=5, github_poll_minutes=0.5, slack_poll_minutes=1.5, review_quiet_minutes=0,
-            claude_timeout_minutes=60, command_timeout_minutes=10, max_parallel_runs=2, max_fix_attempts=4))
+            claude_timeout_minutes=60, command_timeout_minutes=10, max_parallel_runs=2, max_fix_attempts=4,
+            token_retries=2, token_retry_minutes=120))
         self.assertFalse(limits.from_form({**form, "jira_polling": ""}).jira_polling)
         for name, value in (("jira_poll_minutes", "0.5"), ("slack_poll_minutes", "0.2"), ("github_poll_minutes", "0.333"),
                             ("review_quiet_minutes", "1e1"), ("claude_timeout_minutes", "nan"), ("claude_timeout_minutes", "x"),
-                            ("max_parallel_runs", "21"), ("max_fix_attempts", "-1"), ("command_timeout_minutes", "")):
+                            ("max_parallel_runs", "21"), ("max_fix_attempts", "-1"), ("command_timeout_minutes", ""),
+                            ("token_retries", "0"), ("token_retry_minutes", "0.5")):
             with self.assertRaises(ValueError):
                 limits.from_form({**form, name: value})
 

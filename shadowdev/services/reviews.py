@@ -77,7 +77,7 @@ def _guarded(what: str, do: Callable, *args) -> None:
 
 def _watched(user: User, project_id: int) -> bool:
     actor = user.actor(project_id)
-    return bool(actor and actor.settings.watches_prs)
+    return bool(actor and actor.settings.watches_prs and not user.lost_account(project_id))
 
 
 def _reviews_for(user: User, project_id: int) -> bool:
@@ -115,6 +115,7 @@ class ReviewWatcher:
         timings = self.users.timings()
         github = self._due("github", timings, now, due_only, lambda limits: limits.github_poll_minutes * 60)
         slack = self._due("slack", timings, now, due_only, lambda limits: limits.slack_poll_minutes * 60)
+        slack = {uid: u for uid, u in slack.items() if not (u.slack and u.slack.lost)}  # not sent again (refusals.py)
         self._watch_prs(github, now)
         self._read_slack(slack, now)
 
@@ -307,7 +308,8 @@ class ReviewWatcher:
                 _guarded(f"reading the Slack thread of {row['github']}#{row['number']}", self._read_thread, row, user)
         for row in self.reviews.in_state("requested"):  # asked in Slack: started as Slack is read
             user = slack.get(row["user_id"])
-            if user:
+            # With an account its platform kept refusing (clients/refusals.py), it waits, unsent, until saved again.
+            if user and not user.lost_account(row["project_id"]):
                 _guarded(f"starting the review of {row['github']}#{row['number']}", self._start_review, row, user,
                          self.projects.get(row["project_id"]))
 

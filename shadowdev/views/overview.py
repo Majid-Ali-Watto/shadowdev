@@ -19,8 +19,12 @@ def account_problems(user: User) -> list[str]:
     """What stops runs sooner or later, and only the developer can mend (under Accounts)."""
     problems = [f"Jira access of {a.display_name} was lost (expired or revoked): connect that account again under Accounts."
                 for a in user.jira_accounts if a.lost]
+    if user.slack and user.slack.lost:
+        problems.append(f"Slack kept refusing your token ({user.slack.team}): save a new one under Accounts.")
     problems += [f"The GitHub {warning} ({g.label}): save a new token under Accounts."
                  for g in user.github_accounts if (warning := g.expiry_warning())]
+    problems += [f"Claude kept refusing the token {c.label} (expired or revoked): save a new one under Accounts."
+                 for c in user.claude_accounts if c.lost]
     return problems
 
 

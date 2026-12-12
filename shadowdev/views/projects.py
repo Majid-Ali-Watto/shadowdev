@@ -19,6 +19,10 @@ SWITCHES = (
                                                          "you, not the ticket; answer in a note. Off: Claude decides, "
                                                          "and the PR says what it assumed"),
         ("regression_tests", "Prove bug fixes", "Bugs get a regression test, which must fail without the fix"),
+        ("self_review", "Review my change first", "Before pushing, the change is read as a strict reviewer would, and "
+                                                  "what is found is fixed; the tests run again"),
+        ("match_apis", "Match changes across repos", "What one repo calls of another (endpoints, fields, events) must "
+                                                      "still match; each PR says which to merge first"),
         ("continue_reopened", "Work again on reopened issues", "Sent back with a comment: continue on its branch and PR (needs Comment on the ticket, to find its PRs)"),
         ("switch_claude", "Switch Claude account at its limit", "When this project's Claude account reaches its usage limit, "
                                                                 "go on with another of your Claude accounts. Off: wait for the reset"),
@@ -194,8 +198,8 @@ def _settings_fields(settings: Settings, project: Project, mail: bool = False,
                    "settle (with Ask me technical questions on). The run waits for your answer.", NOTIFY_LABELS)
             + choice("notify_missing", "Tickets not complete yet", "Tickets the status rules hold, and what each misses.",
                      NOTIFY_LABELS)
-            + choice("notify_failures", "Runs that failed", "A run that ended in failure, with why. Runs you stop yourself "
-                     "are not reported.", NOTIFY_LABELS))
+            + choice("notify_failures", "Runs that failed", "A run that ended in failure, with why, and a token Jira, "
+                     "GitHub, Slack or Claude kept refusing. Runs you stop yourself are not reported.", NOTIFY_LABELS))
     missing = [w for w, ok in (("Slack is not connected: connect it on the Accounts tab", slack),
                                ("this server sends no email: its .env needs SMTP_HOST", mail)) if not ok]
     note = "; ".join(missing)
@@ -245,7 +249,7 @@ def _settings_fields(settings: Settings, project: Project, mail: bool = False,
 def applies(name: str, project: Project) -> bool:
     """Whether a setting means anything in the project, by how its Jira projects work."""
     return {"auto_sprint": project.uses_sprints, "jira_fix_version": project.uses_fix_versions,
-            "jira_root_cause": bool(project.root_cause_field)}.get(name, True)
+            "jira_root_cause": bool(project.root_cause_field), "match_apis": len(project.repos) > 1}.get(name, True)
 
 
 def _work_hours(settings: Settings, project: Project) -> str:

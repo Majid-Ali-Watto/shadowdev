@@ -18,7 +18,7 @@ COPY_DAYS = 7  # how long copies of the database are kept: backups, and the one 
 # Every column encrypted with the key: (table, column).
 ENCRYPTED = (("jira_accounts", "access_token"), ("jira_accounts", "refresh_token"), ("github_accounts", "token"),
              ("claude_accounts", "token"), ("slack_accounts", "token"), ("projects", "webhook_secret"))
-VERSION = 25  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
+VERSION = 26  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (
@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS github_accounts (
     git_name  TEXT NOT NULL,
     git_email TEXT NOT NULL,
     expires   REAL NOT NULL DEFAULT 0,  -- when GitHub said the token expires; 0: never, or not said
+    lost      INTEGER NOT NULL DEFAULT 0,  -- GitHub kept refusing the token (clients/refusals.py)
+    warned    REAL NOT NULL DEFAULT 0,  -- the `expires` its developer was told is near: told once per token
     UNIQUE (user_id, login)
 );
 CREATE TABLE IF NOT EXISTS claude_accounts (
@@ -69,6 +71,7 @@ CREATE TABLE IF NOT EXISTS claude_accounts (
     label      TEXT NOT NULL,
     token      BLOB NOT NULL,
     config_key TEXT NOT NULL UNIQUE,  -- its Claude config dir: data/claude/<config_key>
+    lost       INTEGER NOT NULL DEFAULT 0,  -- Claude kept refusing the token (clients/refusals.py)
     UNIQUE (user_id, label)
 );
 CREATE TABLE IF NOT EXISTS slack_accounts (
@@ -76,7 +79,8 @@ CREATE TABLE IF NOT EXISTS slack_accounts (
     token         BLOB NOT NULL,  -- the developer's Slack user token
     slack_user_id TEXT NOT NULL,
     team          TEXT NOT NULL,
-    commands_seen TEXT NOT NULL DEFAULT ''  -- timestamp of the last message to themselves read for commands
+    commands_seen TEXT NOT NULL DEFAULT '',  -- timestamp of the last message to themselves read for commands
+    lost          INTEGER NOT NULL DEFAULT 0  -- Slack kept refusing the token (clients/refusals.py)
 );
 CREATE TABLE IF NOT EXISTS projects (
     id               INTEGER PRIMARY KEY,
@@ -307,6 +311,8 @@ ADDED_COLUMNS = (
     ("runs", "plan", "TEXT NOT NULL DEFAULT ''"), ("runs", "accounts", "TEXT NOT NULL DEFAULT ''"),  # 22
     ("slack_accounts", "commands_seen", "TEXT NOT NULL DEFAULT ''"),  # 23
     ("slack_commands", "reply_ts", "TEXT NOT NULL DEFAULT ''"),  # 25 (24 added the table)
+    ("github_accounts", "lost", "INTEGER NOT NULL DEFAULT 0"), ("github_accounts", "warned", "REAL NOT NULL DEFAULT 0"),
+    ("claude_accounts", "lost", "INTEGER NOT NULL DEFAULT 0"), ("slack_accounts", "lost", "INTEGER NOT NULL DEFAULT 0"),  # 26
 )
 # What schema 18 used when nothing was stored, written down by the upgrade to 19 (whose defaults
 # fit any team): the status rules of a project that never set them, and the statuses that start by

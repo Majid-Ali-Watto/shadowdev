@@ -8,9 +8,11 @@ import time
 
 from ..automation import limits as claude_limits
 from ..automation.agent import check_token, claude_config_dir, token_variable
-from ..clients.atlassian import AtlassianOAuth, access_token, jira_api_base
+from ..clients.atlassian import AtlassianOAuth, access_token, jira_api_base, jira_credential
 from ..clients.github import GitHub, commit_identity
 from ..clients.jira import Jira
+from ..clients.refusals import REFUSALS
+from ..clients.refusals import key as credential
 from ..clients.rest import HTTPError
 from ..clients.slack import SCOPES, Slack
 from ..config import ANY_SITE, Config
@@ -72,6 +74,10 @@ class AccountService:
             user_id = self.users.save_jira_account(user.id if user else None, me["accountId"],
                                                    me.get("displayName") or me["accountId"], me.get("emailAddress") or "",
                                                    sites, tokens)
+            saved = self.users.get(user_id)
+            for account in saved.jira_accounts if saved else ():
+                if account.account_id == me["accountId"]:
+                    REFUSALS.forgive(jira_credential(account.id))  # connected again: its grant may be used
             self.users.record(user_id, "Connected a Jira account" if user else "Signed in")
             return user_id
         except AccountInUse:
@@ -93,6 +99,7 @@ class AccountService:
         token = without_whitespace(token)
         if not token:
             raise UserError("Paste a GitHub personal access token.")
+        REFUSALS.forgive(credential(token))  # saved again (say, once authorized for SSO): asked afresh
         try:
             gh_user, expires = GitHub(token).user_and_expiry()
         except HTTPError as e:
@@ -131,6 +138,7 @@ class AccountService:
                 shutil.rmtree(claude_config_dir(self.cfg, key), ignore_errors=True)
             raise UserError(f"Claude did not accept this token: {e}") from None
         self.users.save_claude(user.id, label, token, key)
+        REFUSALS.forgive(credential(token))
         self.users.record(user.id, "Saved a Claude token", label)
 
     def claude_usage(self, user: User) -> dict[int, tuple[str, bool]]:
@@ -154,6 +162,7 @@ class AccountService:
         token = without_whitespace(token)
         if not token.startswith("xoxp-"):
             raise UserError("Paste a Slack user token: it starts with xoxp-.")
+        REFUSALS.forgive(credential(token))
         try:
             me = Slack(token).whoami()
         except HTTPError as e:

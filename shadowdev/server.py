@@ -139,6 +139,7 @@ def serve(cfg: Config) -> None:
     app = build_app(cfg)
     app.queue.start()  # resumes the runs that were queued when the server stopped
     app.privacy.start()  # Atlassian's personal data reporting
+    app.account_checks.start()  # GitHub tokens refused or about to expire, told to their developers
     app.watcher.start()  # review comments on its PRs, and review requests in Slack
     app.poller.start()  # Jira, for the developers who turned polling on in Settings
     app.commands.start()  # Slack messages to themselves, for the developers who turned commands on in Settings

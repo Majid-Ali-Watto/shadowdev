@@ -68,7 +68,7 @@ class Poller:
                 continue
             for project in self.projects.on_sites(list(user.sites)):
                 actor = user.actor(project.id)
-                if actor and actor.settings.auto_start:
+                if actor and actor.settings.auto_start and not user.lost_account(project.id):
                     try:
                         queued += self._poll_project(user, project, now)
                     except (HTTPError, JiraAccessLost) as e:  # e.g. revoked Jira access: the other projects still run

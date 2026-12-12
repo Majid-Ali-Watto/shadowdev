@@ -77,7 +77,7 @@ def _claude_card(user: User, hidden: str, usage: dict[int, tuple[str, bool]]) ->
         return f'<small class="usage">{flag}{esc(text)}</small>'
 
     items = "".join(
-        f'<li><span>{esc(c.label)}{used(c.id)}</span>'
+        f'<li><span>{esc(c.label)}{_warning("token was refused: save a new one") if c.lost else ""}{used(c.id)}</span>'
         f'{remove_form("/claude/remove", "claude_account_id", c.id, hidden, c.label, REMOVING.format("Claude"))}</li>'
         for c in user.claude_accounts)
     count = len(user.claude_accounts)
@@ -105,7 +105,8 @@ def _claude_card(user: User, hidden: str, usage: dict[int, tuple[str, bool]]) ->
 
 def _slack_card(user: User, hidden: str) -> str:
     slack = user.slack
-    current = (f'<ul class="items"><li><span>{esc(slack.team)} <span class="muted">member {esc(slack.user_id)}</span></span>'
+    current = (f'<ul class="items"><li><span>{esc(slack.team)} <span class="muted">member {esc(slack.user_id)}</span>'
+               f'{_warning("token was refused: save a new one") if slack.lost else ""}</span>'
                f'<form method="post" action="/slack/remove"{confirm("Remove your Slack account?", "Nothing is posted to Slack or read there for you any more: no review requests, reminders or reviews.", "Remove")}>{hidden}'
                f'<button class="secondary small">Remove</button></form></li></ul>') if slack else ""
     return f"""<section class="card">

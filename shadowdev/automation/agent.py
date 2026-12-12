@@ -27,10 +27,21 @@ FIXED_MODELS = {"haiku": MODELS["simple"], "sonnet": MODELS["standard"], "defaul
 
 # A request refused by a usage limit is waited for and continued in the same conversation.
 LIMIT_ERROR_RE = re.compile(r"usage limit|session limit|weekly limit|rate.?limit|hit your limit", re.IGNORECASE)
+# The Claude CLI's own error when the account's token is refused (expired or revoked), not a model's text.
+REFUSED_ERROR_RE = re.compile(r"authentication_error|invalid api key|oauth token (has expired|revoked)|"
+                              r"failed to authenticate|please run /login", re.IGNORECASE)
 CONTINUE = """Your work on the last request was interrupted before you finished. Continue it from where
 you stopped, without redoing what is already done, and then give your answer."""
 
 log = logging.getLogger("shadowdev")
+
+
+class ClaudeRefused(RuntimeError):
+    """The Claude account's token was refused; `config_dir` names the account (claude_config_dir)."""
+
+    def __init__(self, message: str, config_dir: str):
+        super().__init__(message)
+        self.config_dir = config_dir
 
 
 def claude_config_dir(cfg: Config, account: ClaudeAccount | str) -> Path:
@@ -214,6 +225,8 @@ class ClaudeSession:
             result, working, error = self._request(prompt, tools, schema, resume, account)
             if not error:
                 break
+            if REFUSED_ERROR_RE.search(error):
+                raise ClaudeRefused(error, account)
             until = limits.USAGE.refused(account, time.time(), bool(LIMIT_ERROR_RE.search(error)))
             if until is None:
                 raise RuntimeError(error)

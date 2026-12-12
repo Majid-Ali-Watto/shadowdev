@@ -27,6 +27,7 @@ from ..repositories.projects import ProjectRepository
 from ..repositories.reviews import ReviewRepository
 from ..repositories.runs import RunRepository
 from ..repositories.users import UserRepository
+from .account_checks import refused_reason
 from .fair_queue import FairQueue
 from .outbox import Holding
 
@@ -429,6 +430,8 @@ class RunQueue:
         actor = user.actor(project.id)
         if not actor:
             return f"you left {project.name}, or its GitHub or Claude account was removed"
+        if lost := user.lost_account(project.id):  # nothing is sent with it again (clients/refusals.py)
+            return f"{lost} kept being refused (expired or revoked): save it again under Accounts"
         return project, user, actor
 
     def _work(self, job: Job, token: CancelToken, label: str, claude_key: str) -> None:
@@ -472,6 +475,8 @@ class RunQueue:
                                                  if job.resume_from else None,
                                                  on_analysis=lambda result: self.runs.set_plan(run_id, result))
             log.info("%s: %s: %s", label, status, message)
+            if status == "failed":
+                message = self._refused(actor, message, message, label)
             self.runs.update(run_id, status, message)
             if status == "failed":
                 self._tell_failed(job, project, actor, message)
@@ -481,13 +486,23 @@ class RunQueue:
                                                 "the ticket was left as it was")
         except Exception as e:
             log.exception("%s: pipeline failed", label)
-            self.runs.update(run_id, "failed", str(e))
-            self._tell_failed(job, project, actor, str(e))
+            message = self._refused(actor, e, str(e), label)
+            self.runs.update(run_id, "failed", message)
+            self._tell_failed(job, project, actor, message)
             for key in job.keys if not job.work and actor.settings.jira_comments else ():
                 try:
                     jira.comment(key, NOT_FINISHED)  # the reason is under Recent runs, on the developer's page
                 except Exception:
                     log.exception("%s: could not report failure to Jira", key)
+
+    def _refused(self, actor, error: Exception | str, message: str, label: str) -> str:
+        """A failed run's message, led by which of its tokens were refused, if one was (and is now marked)."""
+        try:
+            reason = refused_reason(self.cfg, actor, error)
+        except Exception:
+            log.exception("%s: could not check whether its tokens were refused", label)
+            reason = ""
+        return f"{reason} {message}" if reason else message
 
     def _tell_failed(self, job: Job, project: Project, actor, message: str) -> None:
         """Tell the developer, the ways they chose (Settings.notify_failures), that their run failed and why.

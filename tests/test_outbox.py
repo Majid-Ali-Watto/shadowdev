@@ -61,6 +61,15 @@ class OutboxTest(unittest.TestCase):
         self.assertEqual(self.held.waiting(), [])
         self.assertEqual(self.app.outbox.flush(), 0)  # sent once
 
+    def test_with_a_token_that_kept_being_refused_it_waits_unsent_until_saved_again(self):
+        self.settings(Settings())
+        self.app.users.mark_lost("github", self.app.users.get(self.me).github_accounts[0].id)
+        self.assertEqual(self.app.outbox.flush(), 0)
+        self.github.create_pr.assert_not_called()
+        self.assertEqual(len(self.held.waiting()), 2)  # not dropped
+        self.app.users.save_github(self.me, ME, "gh-new", ME, ME, f"{ME}@x")
+        self.assertEqual(self.app.outbox.flush(), 2)
+
     def test_outside_working_hours_nobody_is_loaded(self):
         with mock.patch.object(self.app.users, "loadable", wraps=self.app.users.loadable) as loadable:
             self.assertEqual(self.app.outbox.flush(), 0)

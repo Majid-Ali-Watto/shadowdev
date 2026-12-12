@@ -58,7 +58,8 @@ with a key (`MAR-123: ...`) begins a note for that issue only; the lines before 
 sidebar on the left; on a phone, in a row along the top):
 
 - **Needs you**: runs that ask you questions (with **Answer**), runs that failed (with their **Log**),
-  and accounts to mend (lost Jira access, a GitHub token that expires within a week). The sidebar's
+  and accounts to mend (lost Jira access, a GitHub or Claude token that was refused, a GitHub token that
+  expires within a week). The sidebar's
   Overview shows how many. A run counts until the issue runs again, for 7 days
 - **Numbers**: runs working now and queued, your PRs in review and how many need attention, runs done
   in the last 7 days (and failed, and asking you), and Claude's cost and time in them
@@ -170,7 +171,17 @@ project's repos:
    Claude names as its regression tests are then run on the untouched base branch, without the
    fix, where they must fail. If they pass there too, they go back to Claude once; the PR says
    which test proves the fix, or that none does
-8. per changed repo: commits as the developer, pushes with their GitHub token, and opens a PR
+   (proven after the review below, on what ships)
+8. once the tests pass, a **review** of the change, by a Claude session that did not write it (*Review my change
+   first*): does it do what the issues ask, bugs, edge cases, security, missing migrations or tests, the
+   repos' own instructions. In a project of several repos it also checks that what one repo calls of
+   another (endpoints, fields, events, shared constants) still matches on both sides, in the repos the
+   change left alone too (*Match changes across repos*). What it finds goes back to Claude, and the
+   tests run again. If the fixes can't pass the tests, the change goes back to the version that
+   passed, and the PR lists what was found under **Open points**, as it does for what was found in a
+   repo you chose not to change. A change in several repos says in each PR where the others are
+   (**Goes with**) and, when they depend on each other, the **Merge order**
+9. per changed repo: commits as the developer, pushes with their GitHub token, and opens a PR
    **into the base branch**. The PR links are commented on the ticket as a table (repo folder name, base branch, PR link), and
    the ticket moves to **In Review**
 
@@ -317,7 +328,14 @@ Under **Recent runs**, a finished run's details say how long it worked, Claude's
 Claude reported (for a subscription, what that use would cost on the API), and link to its **Log**:
 what the server logged while it worked (what Claude read, said and changed, the commands and their
 results). The log is yours alone, and is deleted with the run. When Jira access of one of your
-accounts was lost or a GitHub token expires within a week, **Overview** says so under *Needs you*.
+accounts was lost, a Jira, GitHub, Slack or Claude token kept being refused (expired or revoked), or a
+GitHub token expires within a week, **Overview** says so under *Needs you*. A token refused 3 times in a
+row, or still refused an hour after it first was, is not sent again until you save it again (connect a
+Jira account again); runs and reviews that need it are skipped meanwhile. Set both under *Settings →
+Timing and limits → Refused tokens*. You are told once, the way you chose for failed runs in the
+projects that use it; a Slack token Slack refuses is told by email. GitHub tokens are also checked once
+a day: one that expires within a week is told to you once. A run that fails because a token was refused
+says so first.
 The **Activity** tab lists sign-ins and changes to your accounts and projects (the latest 200, 25 to a page; search
 them, or filter by type and time). The **Slack commands** tab lists what you
 asked in your own Slack conversation (see *Commands to yourself* below).
@@ -349,9 +367,11 @@ Slack is only read and posted to where both are set up: you connected Slack, and
 | Ask the reporter | what only the reporter could say is decided by Claude, and listed in the PR's assumptions |
 | Ask me technical questions | Claude makes the technical decisions too, and lists them in the PR's assumptions |
 | Prove bug fixes | no regression test is asked for or run without the fix |
+| Review my change first | the change is pushed once its tests pass, without a review of its own |
+| Match changes across repos (shown when the project has several repos) | what one repo calls of another is not checked, and PRs in several repos don't name each other or a merge order |
 | Work again on reopened issues | an issue with its branch is always skipped |
 | Switch Claude account at its limit (**off** by default) | runs wait for the reset of the project's own Claude account |
-| Tell me: decisions a run needs / tickets not complete yet / runs that failed | each its own way: *In Slack* (the default), *By email*, *Slack and email*, or *Only on this page*. Slack needs Slack connected. A failed run is told with why, and a link to Recent runs; one you stop yourself is not. Email needs `SMTP_HOST` on the server, and goes to the address under *Email me at*, else the email of the project's Jira account, else its GitHub account's (not GitHub's noreply address), else the one you signed in with. *Try it* sends a sample Slack message or email (made-up tickets with the project's keys), 3 of each per project, each a different kind, 30 seconds apart; the email ones count again for a new address. They follow the saved settings, so save first |
+| Tell me: decisions a run needs / tickets not complete yet / runs that failed | each its own way: *In Slack* (the default; for runs that failed, *Slack and email*), *By email*, *Slack and email*, or *Only on this page*. Slack needs Slack connected. A failed run is told with why, and a link to Recent runs; one you stop yourself is not. Email needs `SMTP_HOST` on the server, and goes to the address under *Email me at*, else the email of the project's Jira account, else its GitHub account's (not GitHub's noreply address), else the one you signed in with. *Try it* sends a sample Slack message or email (made-up tickets with the project's keys), 3 of each per project, each a different kind, 30 seconds apart; the email ones count again for a new address. They follow the saved settings, so save first |
 | Move the ticket | its status is never changed |
 | Comment on the ticket | no plan (nor root cause, in a project without a root cause field), PR links, failures or questions (and so no questions, and no reopening: it is found by the PR links comment) |
 | Fill the root cause field (shown when the project has one) | a bug's root cause field is left alone |

@@ -27,7 +27,7 @@ PHASES = (
     ("Cloning", ("clone ", "Jira attachments", "instructions from")),
     ("Analysing", ("Claude model choice", "Claude analysis", "Jira questions", "Jira analysis")),
     ("Changing", ("Claude change", "Claude resolves", "Claude review")),
-    ("Testing", ("test ", "Claude fix", "Claude regression", "regression tests")),
+    ("Testing", ("test ", "Claude fix", "Claude self-review", "Claude regression", "regression tests")),
     ("Publishing", ("commit", "open PR", "Jira: PRs", "Slack review", "Jira PR links", "answer and resolve")),
 )
 

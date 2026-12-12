@@ -4,6 +4,7 @@ import re
 import time
 from urllib.parse import quote, urlencode
 
+from .refusals import guarded, key
 from .rest import HTTPError, download, redirect_location, request, request_json
 
 API = "https://api.github.com"
@@ -43,6 +44,7 @@ class GitHub:
     (Contents and Pull requests read & write on the project repos) or classic (`repo` scope)."""
 
     def __init__(self, token: str):
+        self._credential = key(token)  # a token GitHub keeps refusing is not sent again (refusals.py)
         self._headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
@@ -50,14 +52,14 @@ class GitHub:
         }
 
     def _request(self, method: str, path: str, body: dict | None = None):
-        return request_json(method, API + path, self._headers, body, "GitHub")
+        return guarded(self._credential, "GitHub", request_json, method, API + path, self._headers, body, "GitHub")
 
     def user(self) -> dict:
         return self._request("GET", "/user")
 
     def user_and_expiry(self) -> tuple[dict, float]:
         """The token's user, and when the token expires (0: never, or GitHub did not say)."""
-        user, headers = request("GET", API + "/user", self._headers, label="GitHub")
+        user, headers = guarded(self._credential, "GitHub", request, "GET", API + "/user", self._headers, label="GitHub")
         return user, expiry(headers.get("GitHub-Authentication-Token-Expiration"))
 
     def repo(self, owner_repo: str) -> dict | None:
@@ -159,7 +161,8 @@ class GitHub:
     def pr_diff(self, owner_repo: str, number: int) -> str:
         """The PR's changes as a unified diff. Raises HTTPError 413 when it is over MAX_DIFF_BYTES."""
         headers = {**self._headers, "Accept": "application/vnd.github.diff"}
-        return download(f"{API}/repos/{owner_repo}/pulls/{number}", headers, MAX_DIFF_BYTES, "GitHub").decode(errors="replace")
+        return guarded(self._credential, "GitHub", download, f"{API}/repos/{owner_repo}/pulls/{number}", headers,
+                       MAX_DIFF_BYTES, "GitHub").decode(errors="replace")
 
     def _graphql(self, query: str, **variables) -> dict:
         data = self._request("POST", "/graphql", {"query": query, "variables": variables}) or {}
@@ -237,7 +240,8 @@ class GitHub:
     def job_log(self, owner_repo: str, job_id: int, max_bytes: int) -> str:
         """A GitHub Actions job's log. GitHub answers with a redirect to a short-lived signed URL on
         another host, which is fetched without the token. Raises HTTPError 413 when it is too big."""
-        url = redirect_location(f"{API}/repos/{owner_repo}/actions/jobs/{job_id}/logs", self._headers, "GitHub")
+        url = guarded(self._credential, "GitHub", redirect_location, f"{API}/repos/{owner_repo}/actions/jobs/{job_id}/logs",
+                      self._headers, "GitHub")
         return download(url, {}, max_bytes, "GitHub").decode(errors="replace")
 
     def comment(self, owner_repo: str, number: int, body: str) -> None:

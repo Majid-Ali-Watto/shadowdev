@@ -20,6 +20,7 @@ from shadowdev.repositories.users import UserRepository
 from shadowdev.server import Server, make_handler
 from shadowdev.services import accounts, run_queue, runs
 from shadowdev.services import projects as project_service
+from shadowdev.services.account_checks import AccountGuard
 from shadowdev.services.run_queue import RunQueue
 from tests.helpers import HOME, OFFICE, add_developer, add_project, join, make_cfg
 
@@ -48,6 +49,7 @@ class Env(unittest.TestCase):
         db = database(self.cfg)
         self.users, self.projects, self.runs = UserRepository(db), ProjectRepository(db), RunRepository(db)
         self.sessions = SessionRepository(db)
+        AccountGuard(self.cfg, self.users).install()  # what build_app does: no token is blocked from another test
 
     def every_repo(self) -> list[str]:
         """The run form's value ticking every repo of every project: Claude decides what to change."""

@@ -339,6 +339,13 @@ def changed_paths(c: Checkout, scratch: Path) -> set[str]:
     return set(gitops.changed_files(c.clone, gitops.git(c.clone, "rev-parse", "HEAD^{tree}"), tree))
 
 
+def change_diff(c: Checkout, scratch: Path) -> str:
+    """The change as a diff from the commit the clone is on: every file a commit would take."""
+    scratch.mkdir(parents=True, exist_ok=True)
+    tree = gitops.snapshot(c.clone, scratch / f"{c.repo.name}.diff-index")
+    return gitops.git(c.clone, "diff-tree", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "HEAD^{tree}", tree)
+
+
 def reproduces(c: Checkout, tests: list[str], scratch: Path, cfg: Config) -> list[str]:
     """Run the repo's tests on its untouched base commit with only the change's test files `tests`
     (relative to the repo, among changed_paths) copied in, in a throwaway worktree outside Claude's
