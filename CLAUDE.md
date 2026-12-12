@@ -15,7 +15,7 @@ know before editing.
 ## Commands
 
 The Makefile has short names for these (`make` lists them): `make up`/`upd`/`down`, `dev`, `test`, `lint`,
-`check`, `dry`, `backup`, `rotate`, `service`/`docker-service` (start by itself: deploy/service.sh).
+`check`, `dry`, `backup`, `rotate`, `service`/`docker-service` (start by itself: deploy/service.sh), `desktop` (app menu and tray icon).
 
 ```bash
 .venv/bin/python -m unittest            # all tests (~1.5 min); needs git, bwrap, prlimit on PATH
@@ -25,7 +25,12 @@ uv run ruff check                       # lint (config in pyproject.toml); `--fi
 .venv/bin/python -m shadowdev --reload  # the same, restarted whenever shadowdev/ or .env changes (development)
 .venv/bin/python -m shadowdev dry-run --summary "..."   # real pipeline, nothing sent to Jira/GitHub
 make docker-up / docker-test           # the same server in Docker (macOS, Windows): Dockerfile, docker-compose.yml
+make desktop                            # Linux desktop: app menu entry and tray icon (deploy/desktop/shadowdev-tray.py)
 ```
+
+The tray (`deploy/desktop/shadowdev-tray.py`) runs with the system's `/usr/bin/python3` for its GObject and
+libdbusmenu bindings (a StatusNotifierItem over D-Bus), never `.venv`; the server never imports it. It controls the server only through `make upd`/
+`make down` or `systemctl`, and learns addresses from `python -m shadowdev addresses`, never from `.env`.
 
 The Docker image must keep the sandbox working (the compose `security_opt` and `cap_drop` are what
 `bwrap` needs, nothing more; deploy/README.md, Docker) and must never contain `.env` or `data/`

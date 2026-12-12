@@ -8,8 +8,11 @@
     python -m shadowdev audit [--since YYYY-MM-DD] [--format csv|json]
                                    # who ran what, with which accounts, how it ended and its cost, on standard output
     python -m shadowdev rotate-key # encrypt the stored tokens again with the first key of SHADOWDEV_SECRET_KEY
+    python -m shadowdev addresses  # where the server answers on this machine, and the page developers open, as JSON
+                                   # (for the desktop tray, deploy/desktop/shadowdev-tray.py)
 """
 import argparse
+import json
 import logging
 from pathlib import Path
 
@@ -24,6 +27,13 @@ def day(text: str) -> float:
         return since_of(text)
     except ValueError:
         raise argparse.ArgumentTypeError("must be a day like 2026-01-31") from None
+
+
+def addresses(cfg: Config) -> dict[str, str]:
+    """`local`: where the server answers on this machine (its /health); `page`: what developers open."""
+    host = "127.0.0.1" if cfg.host in ("", "0.0.0.0", "::") else cfg.host  # noqa: S104 (listening on all: asked here)
+    host = f"[{host}]" if ":" in host else host
+    return {"local": f"http://{host}:{cfg.port}", "page": cfg.public_url}
 
 
 def main() -> None:
@@ -45,6 +55,7 @@ def main() -> None:
     audit.add_argument("--since", type=day, default="", help="only runs updated on or after this day, YYYY-MM-DD (default: all kept)")
     audit.add_argument("--format", dest="way", choices=["csv", "json"], default="csv", help="default csv")
     commands.add_parser("rotate-key", help="encrypt the stored tokens again with the first key of SHADOWDEV_SECRET_KEY")
+    commands.add_parser("addresses", help="where the server answers here, and the page developers open, as JSON")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(threadName)s %(message)s")
@@ -55,6 +66,8 @@ def main() -> None:
 
         return watch([])  # the server itself runs in a child process, restarted on changes
     cfg = Config.from_env(read_settings(PROJECT_ROOT / ".env"))
+    if args.command == "addresses":
+        return print(json.dumps(addresses(cfg)))
     if args.command in ("backup", "rotate-key"):
         from .app import database
 

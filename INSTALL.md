@@ -114,7 +114,9 @@ For Debian, Ubuntu, Fedora, Arch and the like. Run it as a normal user, never as
 
 `make upd` runs it in the background instead (`make logs` follows it, `make down` stops it), and
 `make service` makes it a systemd service that starts on boot: do that on a server
-([deploy/README.md](deploy/README.md)).
+([deploy/README.md](deploy/README.md)). On a Linux desktop, `make desktop` adds ShadowDev to the app
+menu and an icon to the top bar that starts and stops it and opens its page
+([deploy/README.md, Desktop](deploy/README.md#desktop-linux)).
 
 ## 2B. macOS (Docker Desktop)
 
@@ -247,6 +249,7 @@ From then on, issues assigned to you in your projects are worked on as they come
 |---|---|---|
 | Start | `make up` (or `make upd`, background) | `make docker-up` |
 | Keep it running (starts by itself) | `make service` | `make docker-service` |
+| App menu and top-bar icon (Linux desktop) | `make desktop` (`make desktop-remove` undoes it) | |
 | Stop (runs in progress finish first) | Ctrl+C, or `make down` | `make docker-down` |
 | Follow the log | `make logs` | `make docker-logs` |
 | Back up the database | `make backup` | `docker compose exec shadowdev python -m shadowdev backup` |

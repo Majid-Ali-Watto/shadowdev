@@ -1,0 +1,324 @@
+#!/usr/bin/python3
+"""ShadowDev on the Linux desktop: an icon in the top bar (StatusNotifierItem) and an entry in the app
+menu, to start and stop the server and open its page and log. Installed by `make desktop`
+(deploy/README.md, Desktop).
+
+    shadowdev-tray.py                  the top-bar icon (one per session); run again: opens the page
+    shadowdev-tray.py open|start|stop  do that once, without the icon (the app menu's actions)
+    shadowdev-tray.py install|remove   write or delete the menu entry, the autostart entry and the icons
+
+It runs with the system's Python, using PyGObject (Gio, GdkPixbuf) and libdbusmenu-glib; it never uses
+ShadowDev's .venv, and the server never imports it. On GNOME the icon needs the AppIndicator extension,
+which Ubuntu turns on by default. The server is started and stopped as `make upd` and `make down` do,
+or through systemd when `make service` installed it. Whether it runs is asked of its /health, so a
+server started in a terminal (`make up`, `make dev`) shows as running too. It never reads .env: the
+addresses come from `python -m shadowdev addresses`."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PYTHON = ROOT / ".venv" / "bin" / "python"
+LOGO = ROOT / "shadowdev" / "views" / "assets" / "logo.jpg"
+LOG = ROOT / "data" / "logs" / "shadowdev.log"
+UNIT = Path("/etc/systemd/system/shadowdev.service")  # make service
+DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+ICONS = DATA / "icons" / "hicolor" / "256x256" / "apps"
+MENU_ENTRY = DATA / "applications" / "shadowdev.desktop"
+AUTOSTART = CONFIG / "autostart" / "shadowdev-tray.desktop"
+POLL_SECONDS = 5  # how often /health is asked: well within its rate limit
+FALLBACK = {"local": "http://127.0.0.1:8080", "page": "http://localhost:8080"}
+BROWSERS = ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser")  # opened as an app window
+
+# Held only to keep one icon per session; the icon registers under the connection's unique name.
+BUS_NAME = "org.kde.StatusNotifierItem-shadowdev"
+ITEM_PATH = "/StatusNotifierItem"
+MENU_PATH = "/MenuBar"
+ITEM_XML = """
+<node>
+  <interface name="org.kde.StatusNotifierItem">
+    <property name="Category" type="s" access="read"/>
+    <property name="Id" type="s" access="read"/>
+    <property name="Title" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="IconName" type="s" access="read"/>
+    <property name="IconThemePath" type="s" access="read"/>
+    <property name="ItemIsMenu" type="b" access="read"/>
+    <property name="Menu" type="o" access="read"/>
+    <method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+    <method name="SecondaryActivate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+    <method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+    <method name="Scroll"><arg type="i" direction="in"/><arg type="s" direction="in"/></method>
+    <signal name="NewIcon"/>
+  </interface>
+</node>
+"""
+
+
+def addresses() -> dict[str, str]:
+    try:
+        out = subprocess.run([str(PYTHON), "-m", "shadowdev", "addresses"], cwd=ROOT, capture_output=True, text=True,
+                             timeout=30, check=True).stdout
+        found = json.loads(out)
+        return {"local": str(found["local"]), "page": str(found["page"])}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return FALLBACK
+
+
+def running(local: str) -> bool:
+    try:
+        with urllib.request.urlopen(f"{local}/health", timeout=2) as answer:  # noqa: S310 (the server's own address)
+            return answer.status == 200
+    except OSError:
+        return False
+
+
+def notify(title: str, body: str = "") -> None:
+    if shutil.which("notify-send"):
+        subprocess.Popen(["notify-send", "--app-name=ShadowDev", f"--icon={ICONS / 'shadowdev.png'}", title, body])
+    else:
+        print(f"{title} {body}".strip(), file=sys.stderr)
+
+
+def control(action: str) -> tuple[bool, str]:
+    """Start or stop the server and wait for it. (worked, what it said)."""
+    if UNIT.exists():  # the systemd service: systemd asks for a password itself (polkit)
+        cmd = ["systemctl", action, "shadowdev"]
+    else:
+        cmd = ["make", "-C", str(ROOT), "--no-print-directory", "upd" if action == "start" else "down"]
+    done = subprocess.run(cmd, capture_output=True, text=True)
+    said = (done.stdout + done.stderr).strip().splitlines()
+    if action == "stop" and "no detached server" in done.stdout and running(addresses()["local"]):
+        return False, "it was started in a terminal (make up or make dev): stop it there with Ctrl+C"
+    return done.returncode == 0, said[-1] if said else ""
+
+
+def open_page(where: dict[str, str]) -> None:
+    """In its own app window when a Chromium-based browser is installed, else in the default browser."""
+    if not running(where["local"]):
+        notify("ShadowDev is not running", "Start it from the icon's menu, or with make upd")
+        return
+    browser = next((b for b in BROWSERS if shutil.which(b)), None)
+    command = [browser, f"--app={where['page']}"] if browser else ["xdg-open", where["page"]]
+    subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+# --- install, remove ---------------------------------------------------------------------------------------
+
+def install() -> None:
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+
+    ICONS.mkdir(parents=True, exist_ok=True)
+    logo = GdkPixbuf.Pixbuf.new_from_file_at_size(str(LOGO), 256, 256)
+    logo.savev(str(ICONS / "shadowdev.png"), "png", [], [])
+    stopped = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 256, 256)
+    stopped.fill(0)  # transparent
+    logo.composite(stopped, 0, 0, 256, 256, 0, 0, 1, 1, GdkPixbuf.InterpType.BILINEAR, 90)  # faded while the server is stopped
+    stopped.savev(str(ICONS / "shadowdev-stopped.png"), "png", [], [])
+    me = f'"{Path(__file__).resolve()}"'
+    MENU_ENTRY.parent.mkdir(parents=True, exist_ok=True)
+    MENU_ENTRY.write_text(f"""[Desktop Entry]
+Type=Application
+Name=ShadowDev
+Comment=Start and stop ShadowDev, and open its page
+Exec={me}
+Icon={ICONS / "shadowdev.png"}
+Terminal=false
+Categories=Development;
+StartupNotify=false
+Actions=open;start;stop;
+
+[Desktop Action open]
+Name=Open ShadowDev
+Exec={me} open
+
+[Desktop Action start]
+Name=Start server
+Exec={me} start
+
+[Desktop Action stop]
+Name=Stop server
+Exec={me} stop
+""")
+    AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
+    AUTOSTART.write_text(f"""[Desktop Entry]
+Type=Application
+Name=ShadowDev tray
+Comment=ShadowDev's icon in the top bar
+Exec={me}
+Icon={ICONS / "shadowdev.png"}
+Terminal=false
+X-GNOME-Autostart-enabled=true
+""")
+    print(f"installed: {MENU_ENTRY}, {AUTOSTART} (the icon starts at login)")
+
+
+def remove() -> None:
+    for path in (MENU_ENTRY, AUTOSTART, ICONS / "shadowdev.png", ICONS / "shadowdev-stopped.png"):
+        path.unlink(missing_ok=True)
+    print("removed the menu entry, the autostart entry and the icons")
+
+
+# --- the icon: a StatusNotifierItem over D-Bus, its menu through libdbusmenu ----------------------------------
+
+def tray() -> None:
+    import gi
+    gi.require_version("Dbusmenu", "0.4")
+    from gi.repository import Dbusmenu, Gio, GLib
+
+    if not (ICONS / "shadowdev.png").exists():
+        install()
+    where = addresses()
+    loop = GLib.MainLoop()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    state = {"up": False, "busy": ""}  # busy: "starting", "stopping", or ""
+    properties = {
+        "Category": GLib.Variant("s", "ApplicationStatus"),
+        "Id": GLib.Variant("s", "shadowdev"),
+        "Title": GLib.Variant("s", "ShadowDev"),
+        "Status": GLib.Variant("s", "Active"),
+        "IconName": GLib.Variant("s", "shadowdev-stopped"),
+        "IconThemePath": GLib.Variant("s", str(ICONS)),
+        "ItemIsMenu": GLib.Variant("b", False),
+        "Menu": GLib.Variant("o", MENU_PATH),
+    }
+    root = Dbusmenu.Menuitem.new()
+
+    def item(label: str = "", act=None, separator: bool = False):
+        entry = Dbusmenu.Menuitem.new()
+        if separator:
+            entry.property_set(Dbusmenu.MENUITEM_PROP_TYPE, Dbusmenu.CLIENT_TYPES_SEPARATOR)
+        else:
+            entry.property_set(Dbusmenu.MENUITEM_PROP_LABEL, label)
+        if act:
+            entry.connect("item-activated", lambda *_: act())
+        elif not separator:
+            entry.property_set_bool(Dbusmenu.MENUITEM_PROP_ENABLED, False)
+        root.child_append(entry)
+        return entry
+
+    def in_background(work, *args) -> None:
+        threading.Thread(target=work, args=args, daemon=True).start()
+
+    def act(action: str) -> None:
+        state["busy"] = "starting" if action == "start" else "stopping"
+        show()
+
+        def work() -> None:
+            ok, said = control(action)
+            GLib.idle_add(finished, action, ok, said)
+
+        in_background(work)
+
+    def finished(action: str, ok: bool, said: str) -> bool:
+        state["busy"] = ""
+        if ok:
+            notify("ShadowDev started" if action == "start" else "ShadowDev stopped", where["page"] if action == "start" else "")
+        else:
+            notify(f"ShadowDev could not {action}", said or "run make up in a terminal to see why")
+        refresh()
+        return False
+
+    def open_log() -> None:
+        if LOG.exists():
+            subprocess.Popen(["xdg-open", str(LOG)], start_new_session=True)
+        else:
+            notify("No log yet today")
+
+    item("Open ShadowDev", lambda: in_background(open_page, where))
+    item(separator=True)
+    status = item("ShadowDev: checking…")
+    starter = item("Start server", lambda: act("start"))
+    stopper = item("Stop server (runs in progress finish first)", lambda: act("stop"))
+    now = item("Stop now (stops runs in progress)", lambda: in_background(control, "stop"))  # as make down again
+    item("Open today's log", open_log)
+    item(separator=True)
+    item("Hide icon until next login (the server keeps running)", loop.quit)
+    menu = Dbusmenu.Server.new(MENU_PATH)
+    menu.set_root(root)
+
+    def show() -> None:
+        up, busy = state["up"], state["busy"]
+        status.property_set(Dbusmenu.MENUITEM_PROP_LABEL,
+                            f"ShadowDev: {busy}…" if busy else "ShadowDev: running" if up else "ShadowDev: stopped")
+        starter.property_set_bool(Dbusmenu.MENUITEM_PROP_VISIBLE, not up and not busy)
+        stopper.property_set_bool(Dbusmenu.MENUITEM_PROP_VISIBLE, up and not busy)
+        now.property_set_bool(Dbusmenu.MENUITEM_PROP_VISIBLE, busy == "stopping")
+        icon = "shadowdev" if up else "shadowdev-stopped"
+        if properties["IconName"].get_string() != icon:
+            properties["IconName"] = GLib.Variant("s", icon)
+            bus.emit_signal(None, ITEM_PATH, "org.kde.StatusNotifierItem", "NewIcon", None)
+
+    def refresh() -> bool:
+        def ask() -> None:
+            up = running(where["local"])
+            GLib.idle_add(lambda: (state.update(up=up), show(), False)[-1])
+
+        in_background(ask)
+        return GLib.SOURCE_CONTINUE
+
+    def on_get(_bus, _sender, _path, _interface, name):
+        return properties.get(name)
+
+    def on_call(_bus, _sender, _path, _interface, method, _params, invocation):
+        if method in ("Activate", "SecondaryActivate"):  # a click on the icon
+            in_background(open_page, where)
+        invocation.return_value(None)
+
+    interface = Gio.DBusNodeInfo.new_for_xml(ITEM_XML).interfaces[0]
+    register = getattr(bus, "register_object_with_closures2", bus.register_object)  # renamed in GLib 2.84
+    register(ITEM_PATH, interface, on_call, on_get, None)
+
+    def registered(connection, result) -> None:
+        try:
+            connection.call_finish(result)
+        except GLib.Error as error:
+            print(f"the top bar refused the icon: {error.message}", file=sys.stderr)
+
+    def announce(*_) -> None:  # again whenever the top bar's watcher (re)appears
+        bus.call("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
+                 "RegisterStatusNotifierItem", GLib.Variant("(s)", (bus.get_unique_name(),)), None,
+                 Gio.DBusCallFlags.NONE, -1, None, registered)
+
+    def acquired(*_) -> None:
+        Gio.bus_watch_name_on_connection(bus, "org.kde.StatusNotifierWatcher", Gio.BusNameWatcherFlags.NONE,
+                                         announce, None)
+        refresh()
+        GLib.timeout_add_seconds(POLL_SECONDS, refresh)
+
+    def lost(*_) -> None:  # the icon runs already: started from the app menu, it opens the page instead
+        open_page(where)
+        loop.quit()
+
+    Gio.bus_own_name_on_connection(bus, BUS_NAME, Gio.BusNameOwnerFlags.DO_NOT_QUEUE, acquired, lost)
+    loop.run()
+
+
+def main() -> None:
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command == "install":
+        return install()
+    if command == "remove":
+        return remove()
+    if command in ("start", "stop"):
+        ok, said = control(command)
+        notify({"start": "ShadowDev started", "stop": "ShadowDev stopped"}[command] if ok
+               else f"ShadowDev could not {command}", said)
+        return
+    if command == "open":
+        return open_page(addresses())
+    if command:
+        sys.exit(__doc__)
+    tray()
+
+
+if __name__ == "__main__":
+    main()

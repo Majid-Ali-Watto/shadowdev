@@ -96,6 +96,27 @@ Use either the service or `make upd`/`make down` on one machine, not both: they 
 servers on the same port, and the second refuses to start. `make down` only stops a server started
 by `make upd`.
 
+## Desktop (Linux)
+
+On your own Linux machine (GNOME, KDE and others with tray icons; on GNOME the *AppIndicator*
+extension, which Ubuntu has on), `make desktop` puts ShadowDev in the app menu and an icon in the
+top bar, run by [`desktop/shadowdev-tray.py`](desktop/shadowdev-tray.py):
+
+| | |
+|---|---|
+| The icon | in colour while the server answers its `/health`, faded while it doesn't; it starts at login |
+| Its menu | whether it runs, *Open ShadowDev* (the page at `PUBLIC_URL`), *Start server*, *Stop server* (runs in progress finish first; while stopping, *Stop now* stops them), *Open today's log*, *Hide icon until next login* (the server keeps running) |
+| The app menu entry | starts the icon, or opens the page when the icon runs; right-click it for *Open ShadowDev*, *Start server*, *Stop server* |
+| Starting and stopping | as `make upd` and `make down`, or with `systemctl` when `make service` installed it (it asks for your password). A server started in a terminal (`make up`, `make dev`) shows as running, and is stopped there |
+
+It runs with the system's Python and its GObject bindings, never ShadowDev's `.venv`, and speaks the
+tray protocol (StatusNotifierItem) over D-Bus itself, with `libdbusmenu-glib` for the menu (Ubuntu
+has both; when the menu library is missing, `make desktop` installs `gir1.2-dbusmenu-glib-0.4` with
+`sudo apt-get`). Clicking the icon opens the page, in its own window when Chrome, Chromium, Edge or
+Brave is installed. It never
+reads `.env`: `python -m shadowdev addresses` says where the server answers. `make desktop-remove`
+removes the entries, the icon files and the running icon; the server is left as it is.
+
 ## macOS, Windows and Linux with Docker
 
 `make docker-service`, from the ShadowDev folder (on Windows, in the Ubuntu terminal of WSL2), starts

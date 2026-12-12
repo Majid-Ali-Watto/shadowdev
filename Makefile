@@ -4,7 +4,7 @@ PY := .venv/bin/python
 PID := data/shadowdev.pid
 
 .DEFAULT_GOAL := help
-.PHONY: help install up start upd down stop dev test lint fix check dry key rotate backup logs service service-remove \
+.PHONY: help install up start upd down stop dev test lint fix check dry key rotate backup logs service service-remove desktop desktop-remove \
 	docker-up docker-down docker-logs docker-test docker-shell docker-service docker-service-remove
 
 help:  ## list these commands
@@ -67,6 +67,19 @@ service:  ## Linux: install the systemd service (starts on boot, restarts after 
 
 service-remove:  ## stop and remove the systemd service (runs in progress finish first)
 	@bash deploy/service.sh remove native
+
+TRAY := deploy/desktop/shadowdev-tray.py
+TRAY_LIB := gir1.2-dbusmenu-glib-0.4
+
+desktop:  ## Linux desktop: ShadowDev in the app menu and an icon in the top bar (start, stop, open)
+	@/usr/bin/python3 -c "import gi; gi.require_version('Dbusmenu', '0.4')" 2>/dev/null || \
+		{ echo "installing $(TRAY_LIB), the tray menu's library (asks for sudo)"; sudo apt-get install -y $(TRAY_LIB) python3-gi; }
+	@/usr/bin/python3 $(TRAY) install
+	@setsid /usr/bin/python3 $(TRAY) >/dev/null 2>&1 < /dev/null & echo "the icon is in the top bar"
+
+desktop-remove:  ## remove ShadowDev from the app menu and the top bar (the server is left as it is)
+	@pkill -f "$(TRAY)$$" 2>/dev/null || true
+	@/usr/bin/python3 $(TRAY) remove
 
 # Docker: the same server on Linux, macOS and Windows (deploy/README.md, Docker). The commands above
 # that use $(PY) run inside it as: docker compose exec shadowdev python -m shadowdev <command>.
