@@ -71,11 +71,16 @@ service-remove:  ## stop and remove the systemd service (runs in progress finish
 TRAY := deploy/desktop/shadowdev-tray.py
 TRAY_LIB := gir1.2-dbusmenu-glib-0.4
 
-desktop:  ## Linux desktop: ShadowDev in the app menu and an icon in the top bar (start, stop, open)
+desktop:  ## Linux desktop: ShadowDev in the app menu and an icon in the top bar (start, stop, open); again after updating it
 	@/usr/bin/python3 -c "import gi; gi.require_version('Dbusmenu', '0.4')" 2>/dev/null || \
 		{ echo "installing $(TRAY_LIB), the tray menu's library (asks for sudo)"; sudo apt-get install -y $(TRAY_LIB) python3-gi; }
 	@/usr/bin/python3 $(TRAY) install
-	@setsid /usr/bin/python3 $(TRAY) >/dev/null 2>&1 < /dev/null & echo "the icon is in the top bar"
+	@pkill -f "$(TRAY)$$" 2>/dev/null && sleep 1 || true
+	@# Started by the user's systemd, the icon gets the desktop session's environment, not this shell's
+	@# (a terminal inside a snap, such as VS Code's, would pass the snap's on to the browser it opens).
+	@systemd-run --user --collect --quiet --unit=shadowdev-tray "$(CURDIR)/$(TRAY)" 2>/dev/null || \
+		setsid /usr/bin/python3 $(TRAY) >/dev/null 2>&1 < /dev/null &
+	@echo "the icon is in the top bar (restarted with this version)"
 
 desktop-remove:  ## remove ShadowDev from the app menu and the top bar (the server is left as it is)
 	@pkill -f "$(TRAY)$$" 2>/dev/null || true

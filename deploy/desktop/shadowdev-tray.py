@@ -5,6 +5,9 @@ menu, to start and stop the server and open its page and log. Installed by `make
 
     shadowdev-tray.py                  the top-bar icon (one per session); run again: opens the page
     shadowdev-tray.py open|start|stop  do that once, without the icon (the app menu's actions)
+
+Opening the page (the app menu entry, the icon, Open ShadowDev) starts the server first when it
+isn't running.
     shadowdev-tray.py install|remove   write or delete the menu entry, the autostart entry and the icons
 
 It runs with the system's Python, using PyGObject (Gio, GdkPixbuf) and libdbusmenu-glib; it never uses
@@ -19,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -33,6 +37,7 @@ ICONS = DATA / "icons" / "hicolor" / "256x256" / "apps"
 MENU_ENTRY = DATA / "applications" / "shadowdev.desktop"
 AUTOSTART = CONFIG / "autostart" / "shadowdev-tray.desktop"
 POLL_SECONDS = 5  # how often /health is asked: well within its rate limit
+START_SECONDS = 60  # how long a server started to open the page gets to answer
 FALLBACK = {"local": "http://127.0.0.1:8080", "page": "http://localhost:8080"}
 BROWSERS = ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser")  # opened as an app window
 
@@ -99,10 +104,26 @@ def control(action: str) -> tuple[bool, str]:
     return done.returncode == 0, said[-1] if said else ""
 
 
+def ensure_running(local: str) -> tuple[bool, str]:
+    """Start the server unless it answers already, and wait until it does. (it answers, why not)."""
+    if running(local):
+        return True, ""
+    notify("Starting ShadowDev…")
+    ok, said = control("start")
+    deadline = time.monotonic() + START_SECONDS
+    while ok and time.monotonic() < deadline:
+        if running(local):
+            return True, ""
+        time.sleep(0.5)
+    return False, said if not ok else f"it did not answer within {START_SECONDS} s: run make up in a terminal to see why"
+
+
 def open_page(where: dict[str, str]) -> None:
-    """In its own app window when a Chromium-based browser is installed, else in the default browser."""
-    if not running(where["local"]):
-        notify("ShadowDev is not running", "Start it from the icon's menu, or with make upd")
+    """Start the server if it isn't running, then open its page: in its own app window when a
+    Chromium-based browser is installed, else in the default browser."""
+    up, why = ensure_running(where["local"])
+    if not up:
+        notify("ShadowDev could not start", why)
         return
     browser = next((b for b in BROWSERS if shutil.which(b)), None)
     command = [browser, f"--app={where['page']}"] if browser else ["xdg-open", where["page"]]
@@ -233,7 +254,24 @@ def tray() -> None:
         else:
             notify("No log yet today")
 
-    item("Open ShadowDev", lambda: in_background(open_page, where))
+    def open_from_tray() -> None:  # starts the server first when it isn't running: "starting…" meanwhile
+        if not state["up"] and not state["busy"]:
+            state["busy"] = "starting"
+            show()
+
+        def work() -> None:
+            open_page(where)
+            GLib.idle_add(opened)
+
+        in_background(work)
+
+    def opened() -> bool:
+        if state["busy"] == "starting":
+            state["busy"] = ""
+        refresh()
+        return False
+
+    item("Open ShadowDev", open_from_tray)
     item(separator=True)
     status = item("ShadowDev: checking…")
     starter = item("Start server", lambda: act("start"))
@@ -270,7 +308,7 @@ def tray() -> None:
 
     def on_call(_bus, _sender, _path, _interface, method, _params, invocation):
         if method in ("Activate", "SecondaryActivate"):  # a click on the icon
-            in_background(open_page, where)
+            open_from_tray()
         invocation.return_value(None)
 
     interface = Gio.DBusNodeInfo.new_for_xml(ITEM_XML).interfaces[0]

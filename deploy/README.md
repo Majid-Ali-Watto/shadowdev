@@ -113,8 +113,10 @@ It runs with the system's Python and its GObject bindings, never ShadowDev's `.v
 tray protocol (StatusNotifierItem) over D-Bus itself, with `libdbusmenu-glib` for the menu (Ubuntu
 has both; when the menu library is missing, `make desktop` installs `gir1.2-dbusmenu-glib-0.4` with
 `sudo apt-get`). Clicking the icon opens the page, in its own window when Chrome, Chromium, Edge or
-Brave is installed. It never
-reads `.env`: `python -m shadowdev addresses` says where the server answers. `make desktop-remove`
+Brave is installed. Opening the page (the icon, *Open ShadowDev*, the app menu entry) starts the
+server first when it isn't running, and waits up to a minute for it to answer. It never
+reads `.env`: `python -m shadowdev addresses` says where the server answers. After updating ShadowDev, run `make desktop` again: it re-installs the entries and icons and restarts
+the icon with the new version. `make desktop-remove`
 removes the entries, the icon files and the running icon; the server is left as it is.
 
 ## macOS, Windows and Linux with Docker
