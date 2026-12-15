@@ -1,5 +1,0 @@
-# Image paths (the same file applies to image scans): OS packages and Python tooling, reviewed.
-^/usr/lib/
-^/var/lib/dpkg/
-^/usr/share/perl/
-^/usr/local/lib/python[0-9.]+/site-packages/pip/
