@@ -149,8 +149,9 @@ address. With nginx, `client_max_body_size`, `client_header_timeout` and `client
 
 `POST /mcp` at the server's public address (`PUBLIC_URL/mcp`) answers developers' AI clients (USER-GUIDE, *Your AI client*).
 Nothing is set in `.env`. Each developer's token is kept only as a SHA-256 hash in the `mcp_tokens` table: a backup holds
-the hash, and deleting a developer removes it. Every request needs the token (`Authorization: Bearer`); a wrong, revoked or
-replaced one gets 401. The endpoint is JSON-RPC 2.0 over plain HTTP answers (no event stream, `GET /mcp` is 405), refuses
+the hash, and deleting a developer removes it. Every request needs the token (`Authorization: Bearer`); a wrong, revoked, replaced or
+expired one gets 401. A new token lasts 30, 90 (default) or 365 days (`mcp_tokens.expires`); tokens made before that
+column (schema 28) have no expiry and keep working until replaced or revoked. The endpoint is JSON-RPC 2.0 over plain HTTP answers (no event stream, `GET /mcp` is 405), refuses
 a body over 64 KB, checks Origin as the web page does, and answers at most 300 requests a minute per client address
 (`routes/mcp.py`). A reverse proxy must pass the `Authorization` header through, and the clients must reach `PUBLIC_URL`.
 

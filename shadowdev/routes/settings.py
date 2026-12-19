@@ -10,6 +10,7 @@ from ..models.activity import ActivityFilter
 from ..models.command import CommandFilter
 from ..models.run import RunFilter
 from ..models.user import User
+from ..repositories.mcp_tokens import DEFAULT_DAYS
 from ..services import metrics as run_metrics
 from ..services.errors import UserError
 from ..views.auth import login_page
@@ -40,7 +41,7 @@ def render(req: Request, user: User, csrf: str, tab: str = "", error: str = "", 
                      claude_usage=req.app.accounts.claude_usage(user), activity=activity,
                      overview=req.app.overview.of(user), metrics=metrics_of(req, user),
                      commands=req.app.command_log.search(user.id, command_filter or CommandFilter()),
-                     mcp_token=mcp_token, mcp_created=req.app.mcp.created(user.id))
+                     mcp_token=mcp_token, mcp_created=req.app.mcp.created(user.id), mcp_expires=req.app.mcp.expires(user.id))
     req.html(page, nonce, status=status, cookies=cookies)
 
 
@@ -196,8 +197,12 @@ def action(notice: str, do: Callable[[Request, FormPost], None]) -> Callable[[Re
 @form_action
 def mcp_token_create(req: Request, post: FormPost) -> None:
     """A new MCP token, shown on the Accounts tab once, in full: the page is answered directly (not redirected),
-    so the token is in no address, and no cache keeps it."""
-    token = req.app.mcp.create(post.user)
+    so the token is in no address, and no cache keeps it. Its days come from the form (30, 90 or 365)."""
+    days = post.form.get("days")  # absent: the default; present but not a number: refused by the service
+    try:
+        token = req.app.mcp.create(post.user, DEFAULT_DAYS if days is None else int(days) if days.isdigit() else 0)
+    except UserError as e:
+        return render(req, post.user, post.csrf, tab="accounts", error=str(e), status=400)
     render(req, post.user, post.csrf, tab="accounts", notice=NOTICES["mcp"][1], mcp_token=token)
 
 

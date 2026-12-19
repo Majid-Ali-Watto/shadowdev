@@ -18,7 +18,7 @@ COPY_DAYS = 7  # how long copies of the database are kept: backups, and the one 
 # Every column encrypted with the key: (table, column).
 ENCRYPTED = (("jira_accounts", "access_token"), ("jira_accounts", "refresh_token"), ("github_accounts", "token"),
              ("claude_accounts", "token"), ("slack_accounts", "token"), ("projects", "webhook_secret"))
-VERSION = 27  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
+VERSION = 28  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (
@@ -277,7 +277,8 @@ CREATE INDEX IF NOT EXISTS webhook_events_at ON webhook_events (at);
 CREATE TABLE IF NOT EXISTS mcp_tokens (  -- each developer's token for the read-only MCP server (routes/mcp.py): a hash only
     token_hash TEXT PRIMARY KEY,  -- SHA-256 of the token, as sessions keep theirs
     user_id    INTEGER NOT NULL UNIQUE REFERENCES users ON DELETE CASCADE,  -- one per developer: a new one replaces it
-    created    REAL NOT NULL
+    created    REAL NOT NULL,
+    expires    REAL NOT NULL DEFAULT 0  -- when it stops working; 0: no expiry (tokens made before schema 28)
 );
 """
 
@@ -318,6 +319,7 @@ ADDED_COLUMNS = (
     ("slack_commands", "reply_ts", "TEXT NOT NULL DEFAULT ''"),  # 25 (24 added the table)
     ("github_accounts", "lost", "INTEGER NOT NULL DEFAULT 0"), ("github_accounts", "warned", "REAL NOT NULL DEFAULT 0"),
     ("claude_accounts", "lost", "INTEGER NOT NULL DEFAULT 0"), ("slack_accounts", "lost", "INTEGER NOT NULL DEFAULT 0"),  # 26
+    ("mcp_tokens", "expires", "REAL NOT NULL DEFAULT 0"),  # 28 (0: no expiry, as tokens made before it)
 )
 # What schema 18 used when nothing was stored, written down by the upgrade to 19 (whose defaults
 # fit any team): the status rules of a project that never set them, and the statuses that start by

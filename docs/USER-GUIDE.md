@@ -515,9 +515,10 @@ like any other, named after the PR (`acme/fe#12`), and can be stopped there.
 
 Ask your AI client, such as Claude Code, what ShadowDev is doing on an issue: *what is ShadowDev doing on PROJ-123?*
 
-1. On the **Accounts** tab, under **AI client (optional)**, click **Create token**. The page shows a command
-   once: copy it then. ShadowDev keeps only a hash of the token. **Replace token** makes a new one (the old one is
-   refused from then on); **Revoke token** refuses it at once.
+1. On the **Accounts** tab, under **AI client (optional)**, choose how long the token is valid (30, 90 or 365 days;
+   90 by default) and click **Create token**. The page shows a command once: copy it then. ShadowDev keeps only a hash
+   of the token. **Replace token** makes a new one (the old one is refused from then on); **Revoke token** refuses it at
+   once. When the token expires, its clients are refused until you replace it.
 2. Run the command in a terminal, e.g. `claude mcp add --transport http shadowdev https://<your server>/mcp --header
    "Authorization: Bearer <token>"`. Any other MCP client takes the same URL and header.
 3. Ask. The client can call two read-only tools:

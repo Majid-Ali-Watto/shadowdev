@@ -194,6 +194,6 @@ make test T=tests.test_server_runs.RunsWebTest.test_stop_button   # one test
   body over the cap is refused. `tests/test_membership.py` covers leaving a project (ownership handed on, or refused
   for the only member). `tests/test_run_queue.py` covers what ends a run's job and a job that never started.
   `tests/test_review_requests.py` covers the Slack asks, and that a long message is matched in bounded time.
-- `tests/test_server_mcp.py` covers the MCP server over HTTP: the token (shown once, kept as a hash, replaced, revoked),
+- `tests/test_server_mcp.py` covers the MCP server over HTTP: the token (shown once, kept as a hash, replaced, revoked, expiring, a legacy token without expiry),
   the Bearer check, the Origin check and the body cap, the JSON-RPC protocol (negotiation, notifications, errors), the
   tools' schemas and output, their caps and secret hiding, and that one developer's token sees only their own runs.

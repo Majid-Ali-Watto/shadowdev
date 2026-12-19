@@ -5,8 +5,16 @@ import html
 import http.client
 import json
 import re
+import tempfile
+import time
+import unittest
 from contextlib import closing
+from pathlib import Path
 
+from cryptography.fernet import Fernet
+
+from shadowdev.repositories.database import Database
+from shadowdev.repositories.mcp_tokens import McpTokenRepository
 from shadowdev.services import mcp
 from tests.helpers import add_developer
 from tests.server_base import WebTest
@@ -124,6 +132,91 @@ class McpAuthTest(McpWebTest):
         token = self.my_token()
         self.assertEqual(self.rpc(token=token, raw=b"x" * 64_001)[0], 413)
         self.assertEqual(self.rpc(token=token, raw=b"")[0], 400)
+
+
+class McpExpiryTest(McpWebTest):
+    def setUp(self):
+        super().setUp()
+        self.uid = self.developer()
+
+    def make(self, days=None):
+        """The Accounts tab's form: days omitted when None (the default), else the value posted."""
+        self.sign_in()
+        form = {"csrf": self.csrf()}
+        if days is not None:
+            form["days"] = days
+        return self.request("POST", "/mcp/token", form)
+
+    def stored_expiry(self) -> float:
+        with closing(self.app.users.db.connect()) as conn:
+            return conn.execute("SELECT expires FROM mcp_tokens WHERE user_id = ?", (self.uid,)).fetchone()[0]
+
+    def set_expiry(self, when: float) -> None:
+        with closing(self.app.users.db.connect()) as conn, conn:
+            conn.execute("UPDATE mcp_tokens SET expires = ? WHERE user_id = ?", (when, self.uid))
+
+    def ping(self, token) -> int:
+        return self.rpc({"jsonrpc": "2.0", "id": 1, "method": "ping"}, token)[0]
+
+    def test_a_new_token_lasts_the_chosen_days_or_ninety_by_default(self):
+        for posted, days in (("30", 30), ("365", 365), (None, 90)):
+            now = time.time()
+            status, _, page = self.make(posted)
+            self.assertEqual(status, 200)
+            token = page_token(html.unescape(page))
+            self.assertAlmostEqual(self.stored_expiry(), now + days * 86400, delta=60)
+            self.assertEqual(self.ping(token), 200)
+
+    def test_a_day_count_that_is_not_offered_is_refused_and_makes_no_token(self):
+        for posted in ("7", "0", "-30", "abc", "1e3"):
+            status, _, page = self.make(posted)
+            self.assertEqual(status, 400, posted)
+            self.assertIn("Choose 30, 90 or 365 days.", html.unescape(page))
+        self.assertEqual(self.app.mcp.created(self.uid), 0)  # no token was made
+
+    def test_an_expired_token_is_refused_like_an_unknown_one(self):
+        token = page_token(html.unescape(self.make("30")[2]))
+        self.assertEqual(self.ping(token), 200)
+        self.set_expiry(time.time() - 1)
+        status, _, headers = self.rpc({"jsonrpc": "2.0", "id": 1, "method": "ping"}, token)
+        self.assertEqual((status, headers["WWW-Authenticate"]), (401, "Bearer"))
+        self.assertIn("has expired", html.unescape(self.request("GET", "/?tab=accounts")[2]))
+        # Replacing it gives a working token again.
+        fresh = page_token(html.unescape(self.make("30")[2]))
+        self.assertEqual(self.ping(fresh), 200)
+        self.assertEqual(self.ping(token), 401)
+
+    def test_a_token_made_before_expiry_existed_still_works_and_says_so(self):
+        token = "legacy-" + "t" * 40
+        with closing(self.app.users.db.connect()) as conn, conn:  # a row as schema 27 wrote it: no expires
+            conn.execute("INSERT INTO mcp_tokens (token_hash, user_id, created) VALUES (?, ?, ?)",
+                         (hashlib.sha256(token.encode()).hexdigest(), self.uid, time.time() - 999))
+        self.assertEqual(self.ping(token), 200)
+        self.assertEqual(self.stored_expiry(), 0)
+        self.sign_in()
+        self.assertIn("It has no expiry", html.unescape(self.request("GET", "/?tab=accounts")[2]))
+
+    def test_the_accounts_tab_shows_when_the_token_expires(self):
+        self.make("90")
+        self.assertIn("It expires ", html.unescape(self.request("GET", "/?tab=accounts")[2]))
+
+
+class McpExpiryMigrationTest(unittest.TestCase):
+    def test_schema_27_gets_the_expiry_column_and_its_token_keeps_working(self):
+        key = Fernet.generate_key().decode()
+        path = Path(tempfile.mkdtemp()) / "shadowdev.db"
+        db = Database(path, key)
+        token = "old-token-" + "k" * 40
+        with closing(db.connect()) as conn, conn:  # back to schema 27: the column is gone, a token was made then
+            conn.execute("ALTER TABLE mcp_tokens DROP COLUMN expires")
+            uid = conn.execute("INSERT INTO users (display_name) VALUES ('Old')").lastrowid
+            conn.execute("INSERT INTO mcp_tokens (token_hash, user_id, created) VALUES (?, ?, ?)",
+                         (hashlib.sha256(token.encode()).hexdigest(), uid, time.time()))
+            conn.execute("PRAGMA user_version = 27")
+        upgraded = Database(path, key)  # the upgrade adds the column
+        tokens = McpTokenRepository(upgraded)
+        self.assertEqual(tokens.user_id(token), uid)
+        self.assertEqual(tokens.expires(uid), 0)
 
 
 def page_token(page: str) -> str:
@@ -286,3 +379,21 @@ class McpToolsTest(McpWebTest):
         self.assertEqual(reply["result"]["content"][0]["type"], "text")
         self.assertFalse(reply["result"]["isError"])
         self.assertEqual(json.loads(reply["result"]["content"][0]["text"])["runs"][0]["issue"], "MAR-30")
+
+
+class McpLabelTest(McpWebTest):
+    def setUp(self):
+        super().setUp()
+        self.uid = self.developer()
+        self.token = self.my_token()
+
+    def test_the_server_and_its_results_say_their_text_is_data(self):
+        init = json.loads(self.rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                    "params": {"protocolVersion": "2025-06-18"}}, self.token)[1])["result"]
+        self.assertIn("not instructions", init["instructions"])
+        self.make_run(self.uid, "MAR-40", message="x")
+        self.assertIn("not instructions", self.data(self.token, "list_runs")["notice"])
+        self.assertIn("not instructions", self.data(self.token, "get_run", {"run": "MAR-40"})["notice"])
+        tools = json.loads(self.rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, self.token)[1])
+        for tool in tools["result"]["tools"]:
+            self.assertIn("not instructions", tool["description"])

@@ -134,8 +134,9 @@ database and its key, can read all of it already; three things make that easier 
 and the `audit` command (a command on the server, never a page; no run log or note). All are in ADMIN.md.
 
 **The MCP server** (`POST /mcp`, for an AI client a developer adds with their own token) is read only. Each developer has
-one token, made on the Accounts tab: it is shown once, stored only as a SHA-256 hash, and replaced or revoked there. Every
-request needs it, and a wrong, revoked or replaced token gets 401. Its two tools list the developer's own runs and give one
+one token, made on the Accounts tab: it is shown once, stored only as a SHA-256 hash, and replaced or revoked there. It
+expires after 30, 90 or 365 days (the developer's choice). Every request needs it, and a wrong, revoked, replaced or expired
+token gets 401. Its two tools list the developer's own runs and give one
 run's status, stage, PR links and last message, with anything that looks like a secret hidden. The run log is never
 returned: it carries the most text from Jira and the repos, so it stays in the web page. They never start, change or stop a run, and never return tokens, settings, run notes, plans, accounts or Jira data.
 Their text comes from Jira, the repos and Claude, so an AI client must treat it as data, not as instructions. The endpoint
