@@ -30,7 +30,7 @@ PAGE_LIMIT = 120  # per client and minute: the page, which anyone gets (the logi
 
 def render(req: Request, user: User, csrf: str, tab: str = "", error: str = "", notice: str = "", status: int = 200,
            cookies: tuple[str, ...] = (), answering=None, run_filter: RunFilter | None = None,
-           command_filter: CommandFilter | None = None) -> None:
+           command_filter: CommandFilter | None = None, mcp_token: str = "") -> None:
     nonce = secrets.token_urlsafe(16)
     projects = req.app.project_service.visible(user)
     hooks = {p.id: req.app.project_service.webhook_secret(user, p) for p in projects if p.owner_id == user.id}
@@ -39,7 +39,8 @@ def render(req: Request, user: User, csrf: str, tab: str = "", error: str = "", 
                      theme=req.theme(), tab=tab, error=error, notice=notice, answering=answering,
                      claude_usage=req.app.accounts.claude_usage(user), activity=activity,
                      overview=req.app.overview.of(user), metrics=metrics_of(req, user),
-                     commands=req.app.command_log.search(user.id, command_filter or CommandFilter()))
+                     commands=req.app.command_log.search(user.id, command_filter or CommandFilter()),
+                     mcp_token=mcp_token, mcp_created=req.app.mcp.created(user.id))
     req.html(page, nonce, status=status, cookies=cookies)
 
 
@@ -193,6 +194,14 @@ def action(notice: str, do: Callable[[Request, FormPost], None]) -> Callable[[Re
 
 
 @form_action
+def mcp_token_create(req: Request, post: FormPost) -> None:
+    """A new MCP token, shown on the Accounts tab once, in full: the page is answered directly (not redirected),
+    so the token is in no address, and no cache keeps it."""
+    token = req.app.mcp.create(post.user)
+    render(req, post.user, post.csrf, tab="accounts", notice=NOTICES["mcp"][1], mcp_token=token)
+
+
+@form_action
 def delete_account(req: Request, post: FormPost) -> None:
     req.app.accounts.delete_account(post.user)
     req.redirect("/", req.set_cookie(COOKIE, "", 0))
@@ -232,5 +241,7 @@ ROUTES = {
     ("POST", "/pause"): Route(action("paused", lambda req, p: req.app.accounts.set_paused(p.user, True))),
     ("POST", "/resume"): Route(action("resumed", lambda req, p: req.app.accounts.set_paused(p.user, False))),
     ("POST", "/limits"): Route(action("limits", lambda req, p: req.app.accounts.set_limits(p.user, p.form))),
+    ("POST", "/mcp/token"): Route(mcp_token_create),
+    ("POST", "/mcp/token/revoke"): Route(action("mcp-revoked", lambda req, p: req.app.mcp.revoke(p.user))),
     ("POST", "/delete-account"): Route(delete_account),
 }

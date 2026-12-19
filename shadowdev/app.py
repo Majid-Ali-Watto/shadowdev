@@ -9,6 +9,7 @@ from .repositories.baselines import BaselineRepository
 from .repositories.command_log import CommandLog
 from .repositories.database import Database
 from .repositories.held import HeldRepository
+from .repositories.mcp_tokens import McpTokenRepository
 from .repositories.projects import ProjectRepository
 from .repositories.reviews import ReviewRepository
 from .repositories.runs import RunRepository
@@ -16,6 +17,7 @@ from .repositories.sessions import SessionRepository
 from .repositories.users import UserRepository
 from .services.account_checks import AccountChecker, AccountGuard
 from .services.accounts import AccountService
+from .services.mcp import McpService
 from .services.notifications import NotificationTests
 from .services.outbox import Outbox
 from .services.overview import OverviewService
@@ -54,6 +56,7 @@ class App:
     notification_tests: NotificationTests
     outbox: Outbox
     overview: OverviewService
+    mcp: McpService
     stopping: threading.Event = field(default_factory=threading.Event)  # set when the server stops: streams end
 
 
@@ -87,4 +90,5 @@ def build_app(cfg: Config, oauth: AtlassianOAuth | None = None, queue: RunQueue 
         notification_tests=NotificationTests(cfg, users, projects),
         outbox=Outbox(users, projects, runs, reviews, held, oauth),
         overview=OverviewService(cfg, runs, reviews, held, projects),
+        mcp=McpService(users, runs, McpTokenRepository(db)),
     )

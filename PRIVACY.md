@@ -34,6 +34,7 @@ and `worktrees/` are created with permissions `700`, the database and log files 
 | Run logs | for each of those runs, its last 400 log lines: what Claude read, said and changed, the commands and their results, the developer's display name | shown only to its developer; deleted with the run, and all of a developer's when one of their Jira accounts is removed |
 | Recent activity (the latest 200 per developer) | when they signed in, and what they changed: accounts saved or removed (by label or login), projects added, edited, joined or left (by name), pausing, limits | never a token, nor anything about a Jira account |
 | Webhook events | a hash of each event accepted, for one hour, so it is not accepted twice | |
+| MCP token (optional) | when it was made; the token itself is never stored, only a SHA-256 hash of it. Replaced or revoked on the Accounts tab, removed with the developer | hash only |
 
 "Encrypted" means encrypted with Fernet using `SHADOWDEV_SECRET_KEY` from `.env`. A copy of the
 database alone does not reveal those values. Anyone who can read both the database and `.env`
@@ -85,6 +86,7 @@ within those 5 days. The lines of each run are also kept with the run (*Run logs
 | GitHub | clones, pushes, pull requests, reviews and review replies as the developer's GitHub account | the work itself |
 | Slack (optional) | messages posted as the developer in the projects' review channels; those channels' messages are read as them, to find review requests | asking for and answering reviews |
 | Anthropic (Claude) | the issue text and the code Claude reads, as the developer's Claude account | Claude does the analysis and the change |
+| An AI client the developer adds (optional) | through the MCP server, to whoever holds the developer's token: run IDs, issue keys, project names, statuses, stages, PR links, and the last message of their runs (never the run log), with secret-like text hidden. Nothing about tokens, settings or Jira accounts | the developer chose to connect it |
 
 There is no analytics, telemetry or tracking.
 

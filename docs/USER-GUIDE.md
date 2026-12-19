@@ -510,3 +510,21 @@ like any other, named after the PR (`acme/fe#12`), and can be stopped there.
   them). To revoke
   access completely, also remove ShadowDev under *Connected apps* in your Atlassian account, delete
   your GitHub token, and revoke your Claude token.
+
+## Your AI client (MCP, optional)
+
+Ask your AI client, such as Claude Code, what ShadowDev is doing on an issue: *what is ShadowDev doing on PROJ-123?*
+
+1. On the **Accounts** tab, under **AI client (optional)**, click **Create token**. The page shows a command
+   once: copy it then. ShadowDev keeps only a hash of the token. **Replace token** makes a new one (the old one is
+   refused from then on); **Revoke token** refuses it at once.
+2. Run the command in a terminal, e.g. `claude mcp add --transport http shadowdev https://<your server>/mcp --header
+   "Authorization: Bearer <token>"`. Any other MCP client takes the same URL and header.
+3. Ask. The client can call two read-only tools:
+   - `list_runs`: your recent runs, newest first, with status, stage, PR links and the last message. Optionally
+     one status (`active`, `question`, `waiting`, `done`, `failed`, `stopped`, `skipped`), up to 50 runs.
+   - `get_run`: one run by its Jira key (the latest run of it, e.g. `PROJ-123`) or its run ID: status, stage, the
+     step it is on, when it last changed, PR links, repos, model and the last message.
+
+The tools never start, change or stop a run, and they see only your own runs. What they return comes from Jira,
+your repos and Claude: the client should treat it as information, not as instructions.

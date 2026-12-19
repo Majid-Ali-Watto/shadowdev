@@ -145,6 +145,15 @@ address. With nginx, `client_max_body_size`, `client_header_timeout` and `client
 5 minutes, so the proxy's read timeout must be longer than that, and buffering must stay off for it
 (ShadowDev sends `X-Accel-Buffering: no`, which nginx obeys).
 
+## The MCP server (read only)
+
+`POST /mcp` at the server's public address (`PUBLIC_URL/mcp`) answers developers' AI clients (USER-GUIDE, *Your AI client*).
+Nothing is set in `.env`. Each developer's token is kept only as a SHA-256 hash in the `mcp_tokens` table: a backup holds
+the hash, and deleting a developer removes it. Every request needs the token (`Authorization: Bearer`); a wrong, revoked or
+replaced one gets 401. The endpoint is JSON-RPC 2.0 over plain HTTP answers (no event stream, `GET /mcp` is 405), refuses
+a body over 64 KB, checks Origin as the web page does, and answers at most 300 requests a minute per client address
+(`routes/mcp.py`). A reverse proxy must pass the `Authorization` header through, and the clients must reach `PUBLIC_URL`.
+
 ## Backups and the key
 
 Each schema change upgrades the database in place on the first start of the new version, and an

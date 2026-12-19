@@ -101,6 +101,8 @@ SECTIONS = [
         ("Refused tokens.", "A token Jira, GitHub, Slack or Claude keeps refusing is set aside and you are told; "
                             "GitHub expiry is warned a week ahead."),
         ("Shared projects.", "Add one by pasting repo URLs and Jira keys; teammates join with their own accounts."),
+        ("Your AI client.", "Ask Claude Code or another MCP client what ShadowDev is doing on an issue: status, stage, PR links, "
+         "the last log lines. Read only, with a token of your own that you can replace or revoke."),
     ]),
     ("For the admin", "", [
         ("One server, whole team.", "Linux directly, or Docker on macOS, Windows and Linux."),

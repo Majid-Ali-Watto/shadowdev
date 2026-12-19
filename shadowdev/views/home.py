@@ -34,6 +34,8 @@ NOTICES = {
     "claude-removed": ("accounts", "Claude account removed. Projects that used it need another one."),
     "slack": ("accounts", "Slack account saved."),
     "slack-removed": ("accounts", "Slack account removed. Nothing is posted to Slack or read there for you any more."),
+    "mcp": ("accounts", "MCP token made. Add it to your AI client now: it is shown only this once."),
+    "mcp-revoked": ("accounts", "MCP token revoked. Clients that used it are refused from now on."),
     "project": ("projects", "Project saved."),
     "project-deleted": ("projects", "Project deleted."),
     "joined": ("projects", "Project settings saved."),
@@ -61,12 +63,14 @@ def home_page(cfg: Config, user: User, projects: list[Project], secrets: dict[in
               nonce: str, theme: str = "", tab: str = "", error: str = "", notice: str = "", answering=None,
               claude_usage: dict[int, tuple[str, bool]] | None = None,
               activity: ActivityPage | None = None, overview: Overview | None = None,
-              metrics: Metrics | None = None, commands: CommandPage | None = None) -> str:
+              metrics: Metrics | None = None, commands: CommandPage | None = None, mcp_token: str = "",
+              mcp_created: float = 0) -> str:
     """`tab`: the one shown (a key of layout.TABS; anything else means first_tab). `error` and `notice`
     show at the top of that tab. `answering`: a run whose questions the Run issues tab's form answers.
     `claude_usage`: AccountService.claude_usage, per Claude account. `activity`: a page of UserRepository.activity.
     `overview`: OverviewService.of the developer. `metrics`: the server's, for an admin (who gets the Metrics tab); else none.
-    `commands`: the developer's Slack commands (CommandLog.search)."""
+    `commands`: the developer's Slack commands (CommandLog.search). `mcp_token`: a token made just now, shown once;
+    `mcp_created`: when the developer's MCP token was made (0: none)."""
     overview = overview or Overview()
     claude_usage = claude_usage or {}
     hidden = csrf_field(csrf)
@@ -81,7 +85,7 @@ def home_page(cfg: Config, user: User, projects: list[Project], secrets: dict[in
         "logs": logs_panel(),
         "commands": commands_panel(commands or CommandPage([], 0, CommandFilter())),
         "projects": projects_panel(cfg, user, projects, secrets, hidden, claude_usage),
-        "accounts": accounts_panel(user, hidden, claude_usage),
+        "accounts": accounts_panel(user, hidden, claude_usage, mcp_token, mcp_created, cfg.public_url + "/mcp"),
         "settings": settings_panel(user, hidden),
         "activity": activity_panel(activity or ActivityPage([], 0, ActivityFilter())),
         "metrics": metrics_panel(metrics, bool(cfg.metrics_token)) if metrics else "",

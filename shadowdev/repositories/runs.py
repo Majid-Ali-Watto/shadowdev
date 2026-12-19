@@ -194,6 +194,19 @@ class RunRepository:
         with closing(self.db.connect()) as conn:
             return conn.execute("SELECT * FROM runs WHERE id = ? AND user_id = ?", (run_id, user_id)).fetchone()
 
+    def latest_for_issue(self, user_id: int, issue_key: str) -> sqlite3.Row | None:
+        """The developer's latest run that covers the issue (alone or in a group), or PR; None if there is none."""
+        with closing(self.db.connect()) as conn:
+            return conn.execute("SELECT * FROM runs WHERE user_id = ? AND instr(', ' || issue_key || ', ', ?) > 0 "
+                                "ORDER BY id DESC LIMIT 1", (user_id, f", {issue_key}, ")).fetchone()
+
+    def listing(self, user_id: int, statuses: tuple[str, ...], limit: int) -> list[sqlite3.Row]:
+        """The developer's latest runs, newest first, at most `limit`: only those in `statuses` when given."""
+        where = f" AND status IN ({','.join('?' * len(statuses))})" if statuses else ""  # noqa: S608 (fixed text; values are parameters)
+        with closing(self.db.connect()) as conn:
+            return conn.execute(f"SELECT * FROM runs WHERE user_id = ?{where} ORDER BY id DESC LIMIT ?",  # noqa: S608
+                                (user_id, *statuses, limit)).fetchall()
+
     def mark_stopping(self, run_id: int) -> None:
         """Only while it is queued or running: a run that already ended keeps its status."""
         with closing(self.db.connect()) as conn, conn:

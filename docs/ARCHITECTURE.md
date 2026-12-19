@@ -28,6 +28,7 @@ ShadowDev/
 │   │   ├── command_log.py  the Slack commands of each developer and how each ended (Slack commands tab, metrics)
 │   │   ├── held.py        PRs, Slack replies and Jira/GitHub comments waiting for their developer's working hours
 │   │   ├── reviews.py     PRs in review: the ones ShadowDev opened (and how they ended), and the ones asked for in Slack
+│   │   ├── mcp_tokens.py  each developer's MCP token: a SHA-256 hash only, one per developer
 │   │   └── baselines.py   baseline test results kept across restarts (automation/verify.Baselines)
 │   ├── services/          business logic; raise UserError for problems shown to the developer
 │   │   ├── accounts.py    sign-in, connect/remove Jira, GitHub and Claude accounts, pause, delete
@@ -46,6 +47,8 @@ ShadowDev/
 │   │   ├── review_requests.py  what a Slack message asks: who is asked to review which PRs (pure parsing, no I/O)
 │   │   ├── code_facts.py  what a repo's files say at a branch, for a Slack answer (read only, secrets never read)
 │   │   ├── slack_commands.py  what a developer writes to themselves in Slack: work, moves, reviews and questions, polled
+│   │   ├── mcp.py         the MCP token (made, replaced, revoked) and the read-only tools: list_runs, get_run
+│   │   ├── mcp_rpc.py     JSON-RPC 2.0 for MCP, by hand: initialize, ping, tools/list, tools/call; argument checks
 │   │   └── slack_text.py  a reply as a Slack message: escaped, bullets, bold, issue and PR links (pure, no tokens spent)
 │   ├── routes/            HTTP only: parse the request, call a service, respond
 │   │   ├── request.py     Request helpers, security headers, the signed-in form guard
@@ -53,6 +56,7 @@ ShadowDev/
 │   │   ├── auth.py        /login/jira, /jira/connect, OAuth callback, /logout
 │   │   ├── settings.py    the developer's page and its account actions
 │   │   ├── projects.py    the project editor, joining and leaving
+│   │   ├── mcp.py         POST /mcp: the read-only MCP server (Bearer token, JSON-RPC)
 │   │   └── webhook.py     /webhook, /health
 │   ├── views/             HTML: one module per page or tab
 │   │   ├── components.py  esc(), page(), and the pieces every page shares
@@ -190,3 +194,6 @@ make test T=tests.test_server_runs.RunsWebTest.test_stop_button   # one test
   body over the cap is refused. `tests/test_membership.py` covers leaving a project (ownership handed on, or refused
   for the only member). `tests/test_run_queue.py` covers what ends a run's job and a job that never started.
   `tests/test_review_requests.py` covers the Slack asks, and that a long message is matched in bounded time.
+- `tests/test_server_mcp.py` covers the MCP server over HTTP: the token (shown once, kept as a hash, replaced, revoked),
+  the Bearer check, the Origin check and the body cap, the JSON-RPC protocol (negotiation, notifications, errors), the
+  tools' schemas and output, their caps and secret hiding, and that one developer's token sees only their own runs.

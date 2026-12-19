@@ -33,6 +33,12 @@ flowchart LR
 - Python standard library plus `cryptography`. Claude and the tests run in a
   [bubblewrap](https://github.com/containers/bubblewrap) sandbox, and no code is kept after a run.
 
+## Ask your AI client (MCP)
+
+Claude Code or another MCP client can read your runs: `claude mcp add --transport http shadowdev <url>/mcp --header
+"Authorization: Bearer <token>"`, with the token from your Accounts tab. It is read only (recent runs, one run's status,
+stage and PR links) and sees only your own runs. See [the user guide](docs/USER-GUIDE.md#your-ai-client-mcp-optional).
+
 ## Commands
 
 `make` lists them all.
@@ -44,3 +50,14 @@ make lint      # ruff
 make dry S="Login button does nothing"   # the real pipeline on a made-up issue; nothing sent
 make backup    # copy the database to data/backups/
 ```
+
+## Author and contact
+
+**Majid Ali**, Full Stack Web Developer (Islamabad, Pakistan).
+
+- Email: [majidaliqau@gmail.com](mailto:majidaliqau@gmail.com)
+- Portfolio: [majidev.netlify.app](https://majidev.netlify.app)
+- LinkedIn: [majid-ali-074b97245](https://www.linkedin.com/in/majid-ali-074b97245/)
+- GitHub: [@Majid-Ali-Watto](https://github.com/Majid-Ali-Watto)
+
+Bug reports and ideas: [open an issue](https://github.com/Majid-Ali-Watto/shadowdev/issues).

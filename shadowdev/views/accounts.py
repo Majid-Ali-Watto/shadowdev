@@ -1,4 +1,6 @@
-"""The Accounts tab: the developer's Jira, GitHub, Claude and Slack accounts."""
+"""The Accounts tab: the developer's Jira, GitHub, Claude and Slack accounts, and their token for the MCP server."""
+import time
+
 from ..models.user import User
 from .components import card_head, confirm, esc, plural, remove_form, tag
 
@@ -8,14 +10,16 @@ REMOVING_JIRA = ("The projects you joined with it are left, the runs that use it
 REMOVING = "The runs that use it are stopped. Projects that use it wait until you choose another {} account."
 
 
-def accounts_panel(user: User, hidden: str, claude_usage: dict[int, tuple[str, bool]]) -> str:
+def accounts_panel(user: User, hidden: str, claude_usage: dict[int, tuple[str, bool]], mcp_token: str = "",
+                   mcp_created: float = 0, server_url: str = "") -> str:
     return f"""
 <p class="muted intro">Connect each account you work with, e.g. a personal and an office one of each. Every
   project you join says which ones it runs with.</p>
 {_jira_card(user, hidden)}
 {_github_card(user, hidden)}
 {_claude_card(user, hidden, claude_usage)}
-{_slack_card(user, hidden)}"""
+{_slack_card(user, hidden)}
+{_mcp_card(hidden, mcp_token, mcp_created, server_url)}"""
 
 
 def _count_tag(count: int) -> str:
@@ -122,4 +126,24 @@ def _slack_card(user: User, hidden: str) -> str:
   install it to the workspace, and paste its <b>User OAuth Token</b>.</p>
 <button>Save Slack account</button>
   </form>
+</section>"""
+
+
+def _mcp_card(hidden: str, token: str, created: float, server_url: str) -> str:
+    """The token for an AI client (the MCP server, routes/mcp.py). Shown in full once, right after it is made."""
+    shown = (f"""<div class="hint">Copy this command now: the token is not shown again, and ShadowDev keeps only a hash of it.
+  <code class="block">claude mcp add --transport http shadowdev {esc(server_url)} --header "Authorization: Bearer {esc(token)}"</code>
+  Then ask your client, e.g. <i>what is ShadowDev doing on PROJ-123?</i> Any other MCP client: an HTTP server at
+  <code>{esc(server_url)}</code> with the header <code>Authorization: Bearer</code> and that token.</div>""" if token else "")
+    status = (f'<p class="muted">A token made {time.strftime("%Y-%m-%d", time.localtime(created))}. It works until you '
+              f'replace or revoke it; its value is not shown again.</p>' if created and not token else "")
+    action = f"""<form method="post" action="/mcp/token"{confirm("Replace your MCP token?", "Clients using the old token are refused from now on, until they get the new one.", "Replace")}>{hidden}<button class="secondary">Replace token</button></form>
+<form method="post" action="/mcp/token/revoke"{confirm("Revoke your MCP token?", "Clients using it are refused from now on.", "Revoke")}>{hidden}<button class="secondary">Revoke token</button></form>""" if created else f"""<form method="post" action="/mcp/token">{hidden}<button>Create token</button></form>"""
+    return f"""<section class="card">
+  {card_head(5, "AI client (optional)", bool(created), tag("token made" if created else "no token", bool(created)))}
+  <p class="muted">Lets an AI client you add, such as Claude Code, read your ShadowDev runs: what ShadowDev is doing on an issue,
+    its status and PR links, and the last lines of its log. It is read only: it can't start, change or stop anything, it sees
+    only your own runs, and it never sees tokens or settings. Text from Jira and the repos is data to it, not instructions.</p>
+  {status}{shown}
+  <div class="actions">{action}</div>
 </section>"""

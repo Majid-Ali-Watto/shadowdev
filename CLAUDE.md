@@ -135,7 +135,10 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
     The metrics (`/metrics`, the admins' tab) hold counts of them only. Activity never holds a
     secret or Jira account data; run logs are deleted when one of the developer's Jira accounts goes.
   - Routes anyone can call without signing in are rate limited (each `Route` in `routes.ROUTES` gives its `limit`; `routes.LIMITS` is derived from them).
-  - Every HTML value goes through `views.components.esc`. Notices are fixed strings looked up by key.
+  - **The MCP server** (`POST /mcp`, `routes/mcp.py`) is read only and per developer: its tools (`services/mcp.py`) read runs through
+  the token's developer ID only, never start, change or stop a run, and never return a token, setting, run note or plan, nor Jira
+  data. Tokens are stored as hashes, one per developer (`repositories/mcp_tokens.py`).
+- Every HTML value goes through `views.components.esc`. Notices are fixed strings looked up by key.
   - Pages run no script but `views/static/*.js` inlined by `components.script` with the CSP nonce: no inline
     handlers (`onclick=`), no other script sources. Images are only `data:` URIs (`components.LOGO`).
   - Webhooks need a valid HMAC signature and a fresh timestamp, and are accepted only once.

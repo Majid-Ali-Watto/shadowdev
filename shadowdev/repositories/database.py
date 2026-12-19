@@ -18,7 +18,7 @@ COPY_DAYS = 7  # how long copies of the database are kept: backups, and the one 
 # Every column encrypted with the key: (table, column).
 ENCRYPTED = (("jira_accounts", "access_token"), ("jira_accounts", "refresh_token"), ("github_accounts", "token"),
              ("claude_accounts", "token"), ("slack_accounts", "token"), ("projects", "webhook_secret"))
-VERSION = 26  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
+VERSION = 27  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (
@@ -274,6 +274,11 @@ CREATE TABLE IF NOT EXISTS webhook_events (
     at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS webhook_events_at ON webhook_events (at);
+CREATE TABLE IF NOT EXISTS mcp_tokens (  -- each developer's token for the read-only MCP server (routes/mcp.py): a hash only
+    token_hash TEXT PRIMARY KEY,  -- SHA-256 of the token, as sessions keep theirs
+    user_id    INTEGER NOT NULL UNIQUE REFERENCES users ON DELETE CASCADE,  -- one per developer: a new one replaces it
+    created    REAL NOT NULL
+);
 """
 
 # Columns added since schema 2, which older databases get on upgrade.

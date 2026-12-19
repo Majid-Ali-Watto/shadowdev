@@ -72,7 +72,8 @@ class RouteTableTest(unittest.TestCase):
     def test_the_routes_anyone_can_call_without_signing_in_are_known_and_limited(self):
         anonymous = {key for key, route in ROUTES.items() if route.anonymous}
         self.assertEqual(anonymous, {("GET", "/"), ("GET", "/login/jira"), ("GET", "/oauth/jira/callback"),
-                                     ("POST", "/webhook"), ("GET", "/health"), ("GET", "/metrics")})
+                                     ("POST", "/webhook"), ("GET", "/health"), ("GET", "/metrics"),
+                                     ("POST", "/mcp"), ("GET", "/mcp")})  # /mcp: no session, but every request needs its token
         for key in anonymous:
             self.assertIsNotNone(ROUTES[key].limit, f"{key} is open to anyone and has no limit")
 
