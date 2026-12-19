@@ -9,7 +9,10 @@ menu, to start and stop the server and open its page and log. Installed by `make
 Opening the page (the app menu entry, the icon, Open ShadowDev) starts the server first when it
 isn't running.
     shadowdev-tray.py install|remove   write or delete the menu entry, the autostart entry and the icons
+    shadowdev-tray.py package DESTDIR  write them for the .deb under DESTDIR (deploy/deb/build.sh)
 
+It serves a checkout (`make desktop`) or the installed .deb, whose code is in /usr/lib/shadowdev and whose
+server is the systemd user service shadowdev (`systemctl --user`), run as the `shadowdev` command.
 It runs with the system's Python, using PyGObject (Gio, GdkPixbuf) and libdbusmenu-glib; it never uses
 ShadowDev's .venv, and the server never imports it. On GNOME the icon needs the AppIndicator extension,
 which Ubuntu turns on by default. The server is started and stopped as `make upd` and `make down` do,
@@ -27,18 +30,21 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PYTHON = ROOT / ".venv" / "bin" / "python"
+CHECKOUT = (ROOT / "pyproject.toml").exists()  # else the .deb's copy, in /usr/lib/shadowdev
+SERVER = [str(ROOT / ".venv" / "bin" / "python"), "-m", "shadowdev"] if CHECKOUT else ["/usr/bin/shadowdev"]
+RUN_IT = "make up" if CHECKOUT else "shadowdev"  # run in a terminal, it says why the server doesn't start
 LOGO = ROOT / "shadowdev" / "views" / "assets" / "logo.jpg"
-LOG = ROOT / "data" / "logs" / "shadowdev.log"
 UNIT = Path("/etc/systemd/system/shadowdev.service")  # make service
+INSTALLED_TRAY = "/usr/lib/shadowdev/deploy/desktop/shadowdev-tray.py"  # where the .deb puts this file
 DATA = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-ICONS = DATA / "icons" / "hicolor" / "256x256" / "apps"
+THEME_ICONS = Path("icons") / "hicolor" / "256x256" / "apps"
+ICONS = DATA / THEME_ICONS if CHECKOUT else Path("/usr/share") / THEME_ICONS
 MENU_ENTRY = DATA / "applications" / "shadowdev.desktop"
 AUTOSTART = CONFIG / "autostart" / "shadowdev-tray.desktop"
 POLL_SECONDS = 5  # how often /health is asked: well within its rate limit
 START_SECONDS = 60  # how long a server started to open the page gets to answer
-FALLBACK = {"local": "http://127.0.0.1:8080", "page": "http://localhost:8080"}
+FALLBACK = {"local": "http://127.0.0.1:8080", "page": "http://localhost:8080", "log": ""}
 BROWSERS = ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser")  # opened as an app window
 
 # Held only to keep one icon per session; the icon registers under the connection's unique name.
@@ -68,10 +74,9 @@ ITEM_XML = """
 
 def addresses() -> dict[str, str]:
     try:
-        out = subprocess.run([str(PYTHON), "-m", "shadowdev", "addresses"], cwd=ROOT, capture_output=True, text=True,
-                             timeout=30, check=True).stdout
+        out = subprocess.run([*SERVER, "addresses"], cwd=ROOT, capture_output=True, text=True, timeout=30, check=True).stdout
         found = json.loads(out)
-        return {"local": str(found["local"]), "page": str(found["page"])}
+        return {"local": str(found["local"]), "page": str(found["page"]), "log": str(found.get("log", ""))}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError):
         return FALLBACK
 
@@ -92,9 +97,12 @@ def notify(title: str, body: str = "") -> None:
 
 
 def control(action: str) -> tuple[bool, str]:
-    """Start or stop the server and wait for it. (worked, what it said)."""
-    if UNIT.exists():  # the systemd service: systemd asks for a password itself (polkit)
-        cmd = ["systemctl", action, "shadowdev"]
+    """Start or stop the server and wait for it; "now": stop the runs of a server that is stopping (a second
+    SIGTERM). (worked, what it said)."""
+    # make service's system unit (systemd asks for a password itself: polkit), or the .deb's user unit.
+    systemd = ["systemctl"] if UNIT.exists() else None if CHECKOUT else ["systemctl", "--user"]
+    if systemd:
+        cmd = [*systemd, *(["kill", "--kill-whom=main"] if action == "now" else [action]), "shadowdev"]
     else:
         cmd = ["make", "-C", str(ROOT), "--no-print-directory", "upd" if action == "start" else "down"]
     done = subprocess.run(cmd, capture_output=True, text=True)
@@ -104,10 +112,28 @@ def control(action: str) -> tuple[bool, str]:
     return done.returncode == 0, said[-1] if said else ""
 
 
+def settings_ready() -> tuple[bool, str]:
+    """The .deb's first start: `shadowdev init` writes ~/.config/shadowdev/.env with a new key, opened here to be
+    filled in. (there were settings already, what to do)."""
+    try:
+        out = subprocess.run([*SERVER, "init"], capture_output=True, text=True, timeout=30, check=True).stdout
+        made = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        return False, f"shadowdev init failed: {error}"
+    if not made.get("created"):
+        return True, ""
+    subprocess.Popen(["xdg-open", str(made["env"])], start_new_session=True)
+    return False, f"fill in {made['env']} (INSTALL.md, step 2), then open ShadowDev again"
+
+
 def ensure_running(local: str) -> tuple[bool, str]:
     """Start the server unless it answers already, and wait until it does. (it answers, why not)."""
     if running(local):
         return True, ""
+    if not CHECKOUT:
+        ready, why = settings_ready()
+        if not ready:
+            return False, why
     notify("Starting ShadowDev…")
     ok, said = control("start")
     deadline = time.monotonic() + START_SECONDS
@@ -115,7 +141,12 @@ def ensure_running(local: str) -> tuple[bool, str]:
         if running(local):
             return True, ""
         time.sleep(0.5)
-    return False, said if not ok else f"it did not answer within {START_SECONDS} s: run make up in a terminal to see why"
+    return False, said if not ok else f"it did not answer within {START_SECONDS} s: run {RUN_IT} in a terminal to see why"
+
+
+def start_or_stop(action: str, where: dict[str, str]) -> tuple[bool, str]:
+    """Started is when it answers (a user service's start returns before the server could fail)."""
+    return ensure_running(where["local"]) if action == "start" else control(action)
 
 
 def open_page(where: dict[str, str]) -> None:
@@ -132,26 +163,26 @@ def open_page(where: dict[str, str]) -> None:
 
 # --- install, remove ---------------------------------------------------------------------------------------
 
-def install() -> None:
+def write_entries(icons: Path, menu_entry: Path, autostart: Path, me: str, icon: str) -> None:
+    """The icons, the app menu entry and the autostart entry; `me` runs this file, `icon` names the icon."""
     import gi
     gi.require_version("GdkPixbuf", "2.0")
     from gi.repository import GdkPixbuf
 
-    ICONS.mkdir(parents=True, exist_ok=True)
+    icons.mkdir(parents=True, exist_ok=True)
     logo = GdkPixbuf.Pixbuf.new_from_file_at_size(str(LOGO), 256, 256)
-    logo.savev(str(ICONS / "shadowdev.png"), "png", [], [])
+    logo.savev(str(icons / "shadowdev.png"), "png", [], [])
     stopped = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 256, 256)
     stopped.fill(0)  # transparent
     logo.composite(stopped, 0, 0, 256, 256, 0, 0, 1, 1, GdkPixbuf.InterpType.BILINEAR, 90)  # faded while the server is stopped
-    stopped.savev(str(ICONS / "shadowdev-stopped.png"), "png", [], [])
-    me = f'"{Path(__file__).resolve()}"'
-    MENU_ENTRY.parent.mkdir(parents=True, exist_ok=True)
-    MENU_ENTRY.write_text(f"""[Desktop Entry]
+    stopped.savev(str(icons / "shadowdev-stopped.png"), "png", [], [])
+    menu_entry.parent.mkdir(parents=True, exist_ok=True)
+    menu_entry.write_text(f"""[Desktop Entry]
 Type=Application
 Name=ShadowDev
 Comment=Start and stop ShadowDev, and open its page
 Exec={me}
-Icon={ICONS / "shadowdev.png"}
+Icon={icon}
 Terminal=false
 Categories=Development;
 StartupNotify=false
@@ -169,17 +200,27 @@ Exec={me} start
 Name=Stop server
 Exec={me} stop
 """)
-    AUTOSTART.parent.mkdir(parents=True, exist_ok=True)
-    AUTOSTART.write_text(f"""[Desktop Entry]
+    autostart.parent.mkdir(parents=True, exist_ok=True)
+    autostart.write_text(f"""[Desktop Entry]
 Type=Application
 Name=ShadowDev tray
 Comment=ShadowDev's icon in the top bar
 Exec={me}
-Icon={ICONS / "shadowdev.png"}
+Icon={icon}
 Terminal=false
 X-GNOME-Autostart-enabled=true
 """)
+
+
+def install() -> None:
+    write_entries(ICONS, MENU_ENTRY, AUTOSTART, f'"{Path(__file__).resolve()}"', str(ICONS / "shadowdev.png"))
     print(f"installed: {MENU_ENTRY}, {AUTOSTART} (the icon starts at login)")
+
+
+def package(dest: Path) -> None:
+    """For the .deb: the same entries, system-wide, running the installed copy of this file."""
+    write_entries(dest / "usr" / "share" / THEME_ICONS, dest / "usr/share/applications/shadowdev.desktop",
+                  dest / "etc/xdg/autostart/shadowdev-tray.desktop", INSTALLED_TRAY, "shadowdev")
 
 
 def remove() -> None:
@@ -195,7 +236,7 @@ def tray() -> None:
     gi.require_version("Dbusmenu", "0.4")
     from gi.repository import Dbusmenu, Gio, GLib
 
-    if not (ICONS / "shadowdev.png").exists():
+    if CHECKOUT and not (ICONS / "shadowdev.png").exists():
         install()
     where = addresses()
     loop = GLib.MainLoop()
@@ -234,7 +275,8 @@ def tray() -> None:
         show()
 
         def work() -> None:
-            ok, said = control(action)
+            where.update(addresses())
+            ok, said = start_or_stop(action, where)
             GLib.idle_add(finished, action, ok, said)
 
         in_background(work)
@@ -244,15 +286,19 @@ def tray() -> None:
         if ok:
             notify("ShadowDev started" if action == "start" else "ShadowDev stopped", where["page"] if action == "start" else "")
         else:
-            notify(f"ShadowDev could not {action}", said or "run make up in a terminal to see why")
+            notify(f"ShadowDev could not {action}", said or f"run {RUN_IT} in a terminal to see why")
         refresh()
         return False
 
     def open_log() -> None:
-        if LOG.exists():
-            subprocess.Popen(["xdg-open", str(LOG)], start_new_session=True)
-        else:
-            notify("No log yet today")
+        def work() -> None:
+            where.update(addresses())
+            if where["log"] and Path(where["log"]).exists():
+                subprocess.Popen(["xdg-open", where["log"]], start_new_session=True)
+            else:
+                notify("No log yet today")
+
+        in_background(work)
 
     def open_from_tray() -> None:  # starts the server first when it isn't running: "starting…" meanwhile
         if not state["up"] and not state["busy"]:
@@ -260,6 +306,7 @@ def tray() -> None:
             show()
 
         def work() -> None:
+            where.update(addresses())  # .env may have been written or changed since the icon started
             open_page(where)
             GLib.idle_add(opened)
 
@@ -276,7 +323,7 @@ def tray() -> None:
     status = item("ShadowDev: checking…")
     starter = item("Start server", lambda: act("start"))
     stopper = item("Stop server (runs in progress finish first)", lambda: act("stop"))
-    now = item("Stop now (stops runs in progress)", lambda: in_background(control, "stop"))  # as make down again
+    now = item("Stop now (stops runs in progress)", lambda: in_background(control, "now"))
     item("Open today's log", open_log)
     item(separator=True)
     item("Hide icon until next login (the server keeps running)", loop.quit)
@@ -346,8 +393,10 @@ def main() -> None:
         return install()
     if command == "remove":
         return remove()
+    if command == "package" and len(sys.argv) == 3:
+        return package(Path(sys.argv[2]))
     if command in ("start", "stop"):
-        ok, said = control(command)
+        ok, said = start_or_stop(command, addresses())
         notify({"start": "ShadowDev started", "stop": "ShadowDev stopped"}[command] if ok
                else f"ShadowDev could not {command}", said)
         return

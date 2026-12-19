@@ -21,7 +21,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from ..config import PROJECT_ROOT, Config
+from ..config import ENV_FILE, Config
 from . import gitops
 
 log = logging.getLogger("shadowdev")
@@ -102,7 +102,7 @@ def wrap(argv: list[str], cfg: Config, writable: list[Path], readonly: list[tupl
     if resolv.is_relative_to("/run") and resolv.exists():
         args += ["--ro-bind", str(resolv.parent), str(resolv.parent)]
     # ShadowDev's own files, wherever it is installed (also covered by the empty home).
-    for path in (cfg.data_dir, PROJECT_ROOT / ".env", cfg.worktree_root):
+    for path in (cfg.data_dir, ENV_FILE, cfg.worktree_root):
         if path.is_dir():
             args += ["--tmpfs", str(path)]
         elif path.exists():

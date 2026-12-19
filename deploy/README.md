@@ -119,6 +119,14 @@ reads `.env`: `python -m shadowdev addresses` says where the server answers. Aft
 the icon with the new version. `make desktop-remove`
 removes the entries, the icon files and the running icon; the server is left as it is.
 
+**The .deb** (`make deb`, and attached to each GitHub release by `.github/workflows/release.yml`) installs the
+same icon and menu entry for every user, without a checkout: the code in `/usr/lib/shadowdev`, the `shadowdev`
+command ([`deb/shadowdev`](deb/shadowdev)), and the server as a systemd user service
+([`deb/shadowdev.service`](deb/shadowdev.service)) that the icon starts and stops with `systemctl --user`. An
+installed copy keeps `.env` in `~/.config/shadowdev/` and `data/` and `worktrees/` in `~/.local/share/shadowdev/`
+(`config.places`); the icon's first start runs `shadowdev init`, which writes the `.env` with a new key, and opens
+it. [`deb/build.sh`](deb/build.sh) lists what goes where. INSTALL.md, 2E, is the user's side.
+
 ## macOS, Windows and Linux with Docker
 
 `make docker-service`, from the ShadowDev folder (on Windows, in the Ubuntu terminal of WSL2), starts

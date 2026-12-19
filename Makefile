@@ -4,7 +4,7 @@ PY := .venv/bin/python
 PID := data/shadowdev.pid
 
 .DEFAULT_GOAL := help
-.PHONY: help install up start upd down stop dev test lint fix check dry key rotate backup logs service service-remove desktop desktop-remove \
+.PHONY: help install up start upd down stop dev test lint fix check dry key rotate backup logs service service-remove desktop desktop-remove deb \
 	docker-up docker-down docker-logs docker-test docker-shell docker-service docker-service-remove
 
 help:  ## list these commands
@@ -85,6 +85,9 @@ desktop:  ## Linux desktop: ShadowDev in the app menu and an icon in the top bar
 desktop-remove:  ## remove ShadowDev from the app menu and the top bar (the server is left as it is)
 	@pkill -f "$(TRAY)$$" 2>/dev/null || true
 	@/usr/bin/python3 $(TRAY) remove
+
+deb:  ## build the .deb (dist/shadowdev_<version>_all.deb): ShadowDev on a Linux desktop without a checkout
+	@bash deploy/deb/build.sh
 
 # Docker: the same server on Linux, macOS and Windows (deploy/README.md, Docker). The commands above
 # that use $(PY) run inside it as: docker compose exec shadowdev python -m shadowdev <command>.

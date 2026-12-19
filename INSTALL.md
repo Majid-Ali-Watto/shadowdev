@@ -15,6 +15,7 @@ On macOS and Windows, ShadowDev runs in a Linux container that brings them along
 |---|---|---|
 | **Linux server** (the team's, permanent) | directly, as a service | [2A](#2a-linux-directly), then [deploy/README.md](deploy/README.md) |
 | **Linux desktop or laptop** | in Docker (or directly) | [2D](#2d-linux-with-docker) (or [2A](#2a-linux-directly)) |
+| **Ubuntu or Debian desktop**, as an app | the `.deb` package, directly | [2E](#2e-linux-desktop-the-deb-package) |
 | **macOS** (Apple silicon or Intel) | in Docker | [2B](#2b-macos-docker-desktop) |
 | **Windows 10/11** | in Docker, from WSL2 | [2C](#2c-windows-docker-desktop-and-wsl2) |
 
@@ -181,6 +182,30 @@ Nothing to install but Docker: no Python, `bwrap` or `claude` on the machine its
 
 To keep it running, starting on boot: `make docker-service` ([deploy/README.md](deploy/README.md)).
 
+## 2E. Linux desktop: the .deb package
+
+ShadowDev as a desktop app, without a checkout, `make` or `uv`: an app menu entry and a top-bar icon
+that start and stop it and open its page. It runs directly, so read the note on desktops in
+[step 1](#1-choose-how-to-run-it) first. It needs Ubuntu 24.04, Debian 12 or newer (Python 3.11 or later).
+
+1. **Download** `shadowdev_<version>_all.deb` from the
+   [latest release](https://github.com/Majid-Ali-Watto/shadowdev/releases/latest) (or build it from a
+   checkout: `make deb`, into `dist/`).
+2. **Install it**: `sudo apt install ./shadowdev_<version>_all.deb`. apt brings git, bubblewrap,
+   prlimit, Python's `cryptography` and the tray's libraries along. Install the `claude` CLI yourself
+   (`curl -fsSL https://claude.ai/install.sh | bash`), and what your projects' commands need.
+3. **Open ShadowDev** from the app menu. The first time, it writes `~/.config/shadowdev/.env` with a new
+   `SHADOWDEV_SECRET_KEY` and opens it: fill in the rest as in [Write `.env`](#write-env) (keep a copy of
+   the key), then open ShadowDev again. It starts the server and opens the page in its own window.
+
+Your settings are in `~/.config/shadowdev/.env`; the database, logs and run workspaces in
+`~/.local/share/shadowdev/`. The server is the systemd user service `shadowdev`, which the icon starts
+and stops (`systemctl --user status shadowdev`, `journalctl --user -u shadowdev -f`); to start it at login
+without the icon: `systemctl --user enable shadowdev`. The other commands are `shadowdev <command>`
+(`shadowdev backup`, `shadowdev dry-run --summary "..."`, `shadowdev --help`). Updating: install the new
+`.deb` the same way, then *Stop server* and open ShadowDev again (on a schema change, `shadowdev backup`
+first). `sudo apt remove shadowdev` removes the app and leaves your settings and data.
+
 ## 3. Check the install
 
 Optional, but it proves the sandbox works on this machine (about 2 minutes):
@@ -249,7 +274,7 @@ From then on, issues assigned to you in your projects are worked on as they come
 |---|---|---|
 | Start | `make up` (or `make upd`, background) | `make docker-up` |
 | Keep it running (starts by itself) | `make service` | `make docker-service` |
-| App menu and top-bar icon (Linux desktop) | `make desktop` (`make desktop-remove` undoes it) | |
+| App menu and top-bar icon (Linux desktop) | `make desktop` (`make desktop-remove` undoes it), or the `.deb` (2E) | |
 | Stop (runs in progress finish first) | Ctrl+C, or `make down` | `make docker-down` |
 | Follow the log | `make logs` | `make docker-logs` |
 | Back up the database | `make backup` | `docker compose exec shadowdev python -m shadowdev backup` |

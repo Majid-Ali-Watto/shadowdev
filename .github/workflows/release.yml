@@ -1,0 +1,45 @@
+# Builds the .deb (deploy/deb/build.sh) for each release tag vX.Y.Z and attaches it to the tag's GitHub Release,
+# creating the release from the annotated tag's message when there is none yet. The tag must match `version` in
+# pyproject.toml. Run it by hand (workflow_dispatch) with an existing tag to attach the .deb again.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: An existing tag, e.g. v0.4.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write  # to create the release and upload the .deb
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+          persist-credentials: false
+      - name: Check the tag matches pyproject.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          [ "v$version" = "$TAG" ] || { echo "tag $TAG, but pyproject.toml says $version"; exit 1; }
+      - name: Install what the build needs (dpkg-deb is there; GdkPixbuf draws the icons)
+        run: sudo apt-get update && sudo apt-get install -y python3-gi gir1.2-gdkpixbuf-2.0
+      - name: Build the .deb
+        run: bash deploy/deb/build.sh
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --notes-from-tag --title "$TAG"
+          gh release upload "$TAG" dist/*.deb -R "$GITHUB_REPOSITORY" --clobber

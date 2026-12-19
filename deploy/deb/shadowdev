@@ -1,0 +1,5 @@
+#!/bin/sh
+# ShadowDev installed from the .deb: its code is in /usr/lib/shadowdev, its settings in ~/.config/shadowdev/.env and
+# its database, logs and run workspaces in ~/.local/share/shadowdev/. `shadowdev --help` lists the commands.
+# -P: never import a `shadowdev` folder from the current directory instead.
+PYTHONPATH=/usr/lib/shadowdev exec /usr/bin/python3 -P -m shadowdev "$@"

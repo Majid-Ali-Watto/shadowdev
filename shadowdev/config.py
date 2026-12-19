@@ -10,6 +10,24 @@ from .models.limits import Limits
 from .models.settings import EMAIL_RE
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def user_dir(env: dict[str, str] | os._Environ, name: str, default: str) -> Path:
+    """An XDG base directory (XDG_CONFIG_HOME, XDG_DATA_HOME): ignored unless absolute, as the spec says."""
+    value = env.get(name) or ""
+    return Path(value) if value.startswith("/") else Path.home() / default
+
+
+def places(root: Path, env: dict[str, str] | os._Environ) -> tuple[Path, Path]:
+    """(the .env file, the folder holding data/ and worktrees/). A checkout (its pyproject.toml is there) keeps them
+    beside the code, as always; an installed copy (the .deb, in /usr/lib/shadowdev) in the user's own folders."""
+    if (root / "pyproject.toml").exists():
+        return root / ".env", root
+    return user_dir(env, "XDG_CONFIG_HOME", ".config") / "shadowdev" / ".env", user_dir(env, "XDG_DATA_HOME", ".local/share") / "shadowdev"
+
+
+ENV_FILE, STATE_DIR = places(PROJECT_ROOT, os.environ)
+INSTALLED = STATE_DIR != PROJECT_ROOT
 # Where v1 kept its project files; read once, when a v1 database is upgraded.
 LEGACY_PROJECTS_DIR = PROJECT_ROOT / "projects"
 ANY_SITE = "*"
@@ -29,6 +47,24 @@ def read_settings(dotenv: Path) -> dict[str, str]:
             key, _, value = line.partition("=")
             values[key.strip()] = value.strip().strip("'\"")
     return {**values, **os.environ}
+
+
+def create_env_file(path: Path, template: Path) -> bool:
+    """Write a new .env from .env.example, with a new SHADOWDEV_SECRET_KEY, readable only by its owner.
+    False when there is one already: it is never overwritten (its key opens the stored tokens)."""
+    from cryptography.fernet import Fernet
+
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    text = template.read_text()
+    key = Fernet.generate_key().decode()
+    text = re.sub(r"^SHADOWDEV_SECRET_KEY=.*$", lambda _: f"SHADOWDEV_SECRET_KEY={key}", text, count=1, flags=re.M)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w") as file:
+        file.write(text)
+    return True
 
 
 OAUTH_CALLBACK_PATH = "/oauth/jira/callback"
@@ -101,8 +137,8 @@ class Config:
     sandbox_memory_mb: int = 4096
     sandbox_tasks_max: int = 2048
     sandbox_tmp_mb: int = 1024  # size of the sandbox's /tmp and home (bwrap --size, when bwrap has it)
-    data_dir: Path = PROJECT_ROOT / "data"  # database and per-developer Claude config; never in a sandbox
-    worktree_root: Path = PROJECT_ROOT / "worktrees"
+    data_dir: Path = STATE_DIR / "data"  # database and per-developer Claude config; never in a sandbox
+    worktree_root: Path = STATE_DIR / "worktrees"
     smtp: Smtp | None = None  # optional: the account developers' emails are sent from (SMTP_*)
     metrics_token: str | None = field(default=None, repr=False)  # optional: what GET /metrics asks for; none: no /metrics
     admin_emails: tuple[str, ...] = ()  # optional: developers with a Jira account of these emails see the Metrics tab

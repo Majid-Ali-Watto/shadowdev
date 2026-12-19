@@ -3,3 +3,4 @@ worktrees/
 data/
 __pycache__/
 *.egg-info/
+dist/

@@ -8,8 +8,12 @@
     python -m shadowdev audit [--since YYYY-MM-DD] [--format csv|json]
                                    # who ran what, with which accounts, how it ended and its cost, on standard output
     python -m shadowdev rotate-key # encrypt the stored tokens again with the first key of SHADOWDEV_SECRET_KEY
-    python -m shadowdev addresses  # where the server answers on this machine, and the page developers open, as JSON
+    python -m shadowdev addresses  # where the server answers on this machine, the page developers open and its log, as JSON
                                    # (for the desktop tray, deploy/desktop/shadowdev-tray.py)
+    python -m shadowdev init       # write .env from .env.example with a new key, unless there is one; prints it as JSON
+
+A checkout keeps .env, data/ and worktrees/ beside the code; the installed .deb (the `shadowdev` command) keeps
+.env in ~/.config/shadowdev/ and the others in ~/.local/share/shadowdev/ (config.places).
 """
 import argparse
 import json
@@ -17,7 +21,7 @@ import logging
 from pathlib import Path
 
 from .audit import since_of
-from .config import PROJECT_ROOT, Config, read_settings
+from .config import ENV_FILE, INSTALLED, PROJECT_ROOT, Config, create_env_file, read_settings
 from .repositories.database import COPY_DAYS
 
 
@@ -30,10 +34,10 @@ def day(text: str) -> float:
 
 
 def addresses(cfg: Config) -> dict[str, str]:
-    """`local`: where the server answers on this machine (its /health); `page`: what developers open."""
+    """`local`: where the server answers on this machine (its /health); `page`: what developers open; `log`: today's log."""
     host = "127.0.0.1" if cfg.host in ("", "0.0.0.0", "::") else cfg.host  # noqa: S104 (listening on all: asked here)
     host = f"[{host}]" if ":" in host else host
-    return {"local": f"http://{host}:{cfg.port}", "page": cfg.public_url}
+    return {"local": f"http://{host}:{cfg.port}", "page": cfg.public_url, "log": str(cfg.data_dir / "logs" / "shadowdev.log")}
 
 
 def main() -> None:
@@ -55,7 +59,8 @@ def main() -> None:
     audit.add_argument("--since", type=day, default="", help="only runs updated on or after this day, YYYY-MM-DD (default: all kept)")
     audit.add_argument("--format", dest="way", choices=["csv", "json"], default="csv", help="default csv")
     commands.add_parser("rotate-key", help="encrypt the stored tokens again with the first key of SHADOWDEV_SECRET_KEY")
-    commands.add_parser("addresses", help="where the server answers here, and the page developers open, as JSON")
+    commands.add_parser("addresses", help="where the server answers here, the page developers open and its log, as JSON")
+    commands.add_parser("init", help="write .env from .env.example with a new key, unless there is one")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(threadName)s %(message)s")
@@ -65,7 +70,12 @@ def main() -> None:
         from .reload import watch
 
         return watch([])  # the server itself runs in a child process, restarted on changes
-    cfg = Config.from_env(read_settings(PROJECT_ROOT / ".env"))
+    if args.command == "init":
+        created = create_env_file(ENV_FILE, PROJECT_ROOT / ".env.example")
+        return print(json.dumps({"env": str(ENV_FILE), "created": created}))
+    if INSTALLED and not ENV_FILE.exists():
+        raise SystemExit(f"No settings yet: run `shadowdev init`, then fill in {ENV_FILE} (INSTALL.md, step 2)")
+    cfg = Config.from_env(read_settings(ENV_FILE))
     if args.command == "addresses":
         return print(json.dumps(addresses(cfg)))
     if args.command in ("backup", "rotate-key"):

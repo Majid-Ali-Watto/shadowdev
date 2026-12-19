@@ -12,11 +12,11 @@ import sys
 import time
 from pathlib import Path
 
-from .config import PROJECT_ROOT
+from .config import ENV_FILE, PROJECT_ROOT
 
 log = logging.getLogger("shadowdev")
 
-WATCHED = (PROJECT_ROOT / "shadowdev", PROJECT_ROOT / ".env")
+WATCHED = (PROJECT_ROOT / "shadowdev", ENV_FILE)
 SUFFIXES = {".py", ".css", ".js"}
 POLL_SECONDS = 1.0
 SETTLE_SECONDS = 0.3  # an editor saving several files: restart once, after the last
@@ -78,7 +78,8 @@ def watch(argv: list[str]) -> None:
                 continue
             time.sleep(SETTLE_SECONDS)
             files = snapshot()
-            names = ", ".join(str(p.relative_to(PROJECT_ROOT)) for p in changed[:5]) + (" …" if len(changed) > 5 else "")
+            shown = [p.relative_to(PROJECT_ROOT) if p.is_relative_to(PROJECT_ROOT) else p for p in changed[:5]]  # .env: anywhere
+            names = ", ".join(map(str, shown)) + (" …" if len(changed) > 5 else "")
             log.info("changed: %s; restarting the server", names)
             stop(child)
             child, said = start(argv), False

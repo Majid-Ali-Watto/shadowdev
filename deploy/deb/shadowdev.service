@@ -1,0 +1,21 @@
+# ShadowDev from the .deb, as a systemd user service: the tray icon starts and stops it
+# (systemctl --user start|stop shadowdev). It is not enabled, so it starts when the icon or the
+# app menu asks; `systemctl --user enable shadowdev` starts it at login. The log:
+# journalctl --user -u shadowdev -f, and ~/.local/share/shadowdev/data/logs/.
+[Unit]
+Description=ShadowDev
+# A server that keeps failing (settings missing or wrong) stops being restarted.
+StartLimitIntervalSec=5min
+StartLimitBurst=3
+
+[Service]
+ExecStart=/usr/bin/shadowdev
+# The user's toolchains (claude, node, uv) must be on PATH; add others with `systemctl --user edit shadowdev`.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=10
+# Stopping: SIGTERM to the server only, which lets runs in progress finish (up to 15 minutes) and
+# stops what they started itself; whatever is left after that is killed.
+KillMode=mixed
+TimeoutStopSec=16min
+UMask=0077

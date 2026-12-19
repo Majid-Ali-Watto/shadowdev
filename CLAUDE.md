@@ -15,7 +15,8 @@ know before editing.
 ## Commands
 
 The Makefile has short names for these (`make` lists them): `make up`/`upd`/`down`, `dev`, `test`, `lint`,
-`check`, `dry`, `backup`, `rotate`, `service`/`docker-service` (start by itself: deploy/service.sh), `desktop` (app menu and tray icon).
+`check`, `dry`, `backup`, `rotate`, `service`/`docker-service` (start by itself: deploy/service.sh), `desktop` (app menu and tray icon),
+`deb` (the desktop package, deploy/deb/build.sh, into `dist/`).
 
 ```bash
 .venv/bin/python -m unittest            # all tests (~1.5 min); needs git, bwrap, prlimit on PATH
@@ -33,13 +34,20 @@ libdbusmenu bindings (a StatusNotifierItem over D-Bus), never `.venv`; the serve
 `make down` or `systemctl`, and learns addresses from `python -m shadowdev addresses`, never from `.env`. After
 changing it, run `make desktop`: it re-installs the entries and icons and restarts a running icon with the new code.
 
+The `.deb` (`make deb`; `.github/workflows/release.yml` attaches it to each release) installs the code in `/usr/lib/shadowdev`
+without `pyproject.toml`: that is how `config.places` and the tray tell an installed copy from a checkout. Installed, `.env`
+is `~/.config/shadowdev/.env` (`config.ENV_FILE`, written by `shadowdev init`) and data/ and worktrees/ are in
+`~/.local/share/shadowdev/` (`config.STATE_DIR`): code uses those names, never `PROJECT_ROOT / ".env"` or `/ "data"`. The
+tray controls the installed server through the user unit `deploy/deb/shadowdev.service`. A new file the server reads at
+runtime goes into `build.sh` too.
+
 The Docker image must keep the sandbox working (the compose `security_opt` and `cap_drop` are what
 `bwrap` needs, nothing more; deploy/README.md, Docker) and must never contain `.env` or `data/`
 (`.dockerignore`). A new tool the server runs goes into the Dockerfile too.
 
 Releases are annotated tags `vX.Y.Z` on `main` with a GitHub Release, cut when an update needs attention
 (a schema change, a new `.env` key, changed behaviour). The commit that is tagged sets `version` in
-`pyproject.toml` to the same number. Release notes link files at the tag (`blob/vX.Y.Z/...`), not
+`pyproject.toml` to the same number. The release workflow builds the `.deb` from the tag, which must match that version. Release notes link files at the tag (`blob/vX.Y.Z/...`), not
 relatively, and when `database.VERSION` changed they say to `make backup` first: upgrades can't be undone.
 
 ## Layout and layering
