@@ -606,9 +606,11 @@ class FailureAlertTest(QueueEnv):
     def setUp(self):
         super().setUp()
         self.slack = mock.Mock()
-        patcher = mock.patch.object(pipeline, "Slack", return_value=self.slack)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.account_slack = mock.Mock()  # tells of a token that is not used any more
+        for module, slack in ((pipeline, self.slack), (account_checks, self.account_slack)):
+            patcher = mock.patch.object(module, "Slack", return_value=slack)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def run_one(self, process, uid, key="MAR-1"):
         pool = self.pool(process)
@@ -680,6 +682,7 @@ class FailureAlertTest(QueueEnv):
             self.run_one(refused, me, "MAR-3")
             self.assertEqual(asked.call_count, 3)
             self.assertTrue(self.users.get(me).github_accounts[0].lost)
+            self.account_slack.post.assert_called_once()
             run = self.run_one(refused, me, "MAR-4")  # not run: nothing is sent with that token
         self.assertEqual((run["status"], run["message"]),
                          ("skipped", f"the GitHub token {ME} kept being refused (expired or revoked): save it again under Accounts"))
