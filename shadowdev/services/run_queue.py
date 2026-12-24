@@ -165,9 +165,10 @@ class RunQueue:
                 return f"already queued or running: {', '.join(busy)}", None
             if sum(1 for owner, p, _ in self._jobs.values() if (owner, p) == (job.user_id, job.project.id)) >= MAX_JOBS_PER_PROJECT:
                 return f"you already have {MAX_JOBS_PER_PROJECT} runs of {job.project.name} queued or running", None
-            self._pending |= pending
+            # Recorded only once the run exists: if the database write fails, the issues must not stay held.
             run_id = job.run_id or self.runs.add(", ".join(job.keys), job.user_id, job.project.id, job.project.name, job.note,
                                                  ",".join(job.repos), job.batch, job.follows, job.delay, job.urgency)
+            self._pending |= pending
             job = replace(job, run_id=run_id)
             self._jobs[run_id] = (job.user_id, job.project.id, CancelToken())
             waits = job.follows is not None and job.follows in self._jobs  # the run before it is still queued or running

@@ -5,6 +5,7 @@ import hmac
 import html
 import http.client
 import json
+import sqlite3
 import threading
 import time
 import unittest
@@ -37,6 +38,14 @@ class LimitsTest(Env):
         side = add_project(self.projects, me, "side", ["MAR"], site=HOME)
         join(self.users, me, side, ME_HOME)
         self.assertIsNone(pool.submit(side, ["MAR-1"], me))  # nor are their other projects
+
+    def test_an_issue_whose_run_could_not_be_recorded_can_be_queued_again(self):
+        me = self.developer()
+        pool = RunQueue(self.cfg, self.users, self.projects, self.runs, mock.Mock())  # not started: all stay queued
+        with mock.patch.object(self.runs, "add", side_effect=sqlite3.OperationalError("database is locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                pool.submit(self.market, ["MAR-1"], me)
+        self.assertIsNone(pool.submit(self.market, ["MAR-1"], me))  # not held by the failed attempt
 
     def test_webhooks_are_signed_fresh_and_accepted_once_also_across_restarts(self):
         self.developer()
