@@ -15,6 +15,7 @@ from ..config import Config
 from ..models.user import Actor
 from . import rules
 from .agent import SMALL_MODEL_EFFORT, TRIAGE_MODEL, ClaudeSession, claude_config_dir, claude_env, forget_claude_sessions
+from .prompts import ask_usable
 
 log = logging.getLogger("shadowdev")
 
@@ -83,8 +84,9 @@ class Route:
     files: str = ""  # and the names of the files that probably hold the answer
 
 
-def _ask(cfg: Config, actor: Actor, prompt: str, schema: dict, model: str) -> dict:
-    """One call, in an empty folder, with no tools; its transcript is deleted after."""
+def _ask(cfg: Config, actor: Actor, prompt: str, schema: dict, model: str, what: str | None = None) -> dict:
+    """One call, in an empty folder, with no tools; its transcript is deleted after. `what`: the answer is written for
+    the developer, so it is checked as usable (no credential in it, asked again otherwise: prompts.ask_usable)."""
     config_dir = claude_config_dir(cfg, actor.claude)
     with tempfile.TemporaryDirectory() as folder:
         workspace = Path(folder)
@@ -92,6 +94,8 @@ def _ask(cfg: Config, actor: Actor, prompt: str, schema: dict, model: str) -> di
                                 dataclasses.replace(cfg, claude_timeout_seconds=TIMEOUT_SECONDS), "assistant",
                                 model=model, effort=SMALL_MODEL_EFFORT)
         try:
+            if what:
+                return ask_usable(session, prompt, "", schema, lambda result: (result, None), what)
             return session.ask(prompt, "", schema)
         finally:
             forget_claude_sessions(config_dir, workspace)
@@ -115,5 +119,5 @@ def route(cfg: Config, actor: Actor, message: str) -> Route:
 def answer(cfg: Config, actor: Actor, question: str, facts: str) -> str:
     """The answer to the developer's message, from the facts (text about their issues, PRs and runs)."""
     prompt = ANSWER_PROMPT.format(facts=facts.replace("</facts>", "</ facts>")) + question
-    text = _ask(cfg, actor, prompt, ANSWER_SCHEMA, ANSWER_MODEL).get("answer")
+    text = _ask(cfg, actor, prompt, ANSWER_SCHEMA, ANSWER_MODEL, what="answer").get("answer")
     return (text.strip() if isinstance(text, str) else "")[:MAX_ANSWER_CHARS] or "I have nothing to say to that."

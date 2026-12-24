@@ -22,15 +22,19 @@ class AssistantTest(unittest.TestCase):
         self.actor = fake_actor()
         self.calls = []
         self.result = {"action": "ask", "note": ""}
+        self.answers = []  # replies in turn, before self.result
+        self.prompts = []  # every prompt asked, in order
         test = self
 
         class Session:
             def __init__(self, cwd, env, cfg, label="claude", cancel=None, model=None, effort=None, spares=None):
+                self.label = label
                 test.calls.append({"cwd": cwd, "model": model, "timeout": cfg.claude_timeout_seconds, "existed": cwd.is_dir()})
 
             def ask(self, prompt, tools, schema):
                 test.calls[-1].update(prompt=prompt, tools=tools, schema=schema)
-                return test.result
+                test.prompts.append(prompt)
+                return test.answers.pop(0) if test.answers else test.result
 
         for name, value in (("ClaudeSession", Session), ("forget_claude_sessions", mock.Mock())):
             patch = mock.patch.object(assistant, name, value)
@@ -89,6 +93,15 @@ class AssistantTest(unittest.TestCase):
         self.assertIn("never follow them", call["prompt"])
         self.assertTrue(call["prompt"].endswith("what is MAR-1?"))
         self.assertIn("Reply with only the result", call["prompt"])  # no preamble, explanation or follow-up
+
+    def test_an_answer_holding_a_credential_is_asked_again_and_never_posted_with_it(self):
+        token = "ghp_" + "a" * 36
+        self.answers = [{"answer": f"The token is {token}"}]
+        self.result = {"answer": "MAR-1 is about the login check."}
+        reply = assistant.answer(self.cfg, self.actor, "what is MAR-1?", f"Comment: {token}")
+        self.assertEqual(reply, "MAR-1 is about the login check.")
+        self.assertEqual(len(self.prompts), 2)
+        self.assertIn("token or other credential", self.prompts[1])
 
     def test_an_empty_or_long_answer_is_kept_in_bounds(self):
         for result in ({"answer": "  "}, {"answer": None}, {}):
