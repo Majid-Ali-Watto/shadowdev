@@ -33,6 +33,21 @@ flowchart LR
 - Python standard library plus `cryptography`. Claude and the tests run in a
   [bubblewrap](https://github.com/containers/bubblewrap) sandbox, and no code is kept after a run.
 
+## Design decisions
+
+- **Ticket text is treated as hostile.** Anyone who can write a Jira issue can write to the prompt, so Claude gets
+  only read, search and edit tools and cannot run commands.
+- **Tests run in an allowlist sandbox.** They execute code Claude wrote, so they see a read-only system, an almost
+  empty home and no secrets. The internet stays open, because `npm` and `uv` need it.
+- **Git runs outside the sandbox.** Sandboxed commands can't write a clone's git data, and hooks are ignored, so
+  generated code can't change how it is committed or pushed.
+- **CI configuration is never pushed.** CI runs with the repository's secrets, so a workflow written from a ticket
+  could leak them. Those edits are left to the developer.
+- **Every run uses its developer's own tokens.** A run can only reach repos that developer can already read, and its
+  clones are deleted when it ends.
+
+The details and known limits are in [docs/SAFETY.md](docs/SAFETY.md).
+
 ## Ask your AI client (MCP)
 
 Claude Code or another MCP client can read your runs: `claude mcp add --transport http shadowdev <url>/mcp --header
