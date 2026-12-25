@@ -113,6 +113,7 @@ class MachineTest(unittest.TestCase):
         noisy = ["sh", "-c", 'echo "no IPv6" >&2; exec "$@"', "sh"]
         with mock.patch.object(sandbox, "limits_prefix", return_value=noisy):
             self.assertEqual(self.run_in("echo out; echo err >&2; echo out2; exit 1"), "out\nerr\nout2")
+            self.assertEqual(self.run_in("exit 1"), "")  # it failed without a word, like grep
         broken = ["sh", "-c", 'echo "cannot start" >&2; exit 1', "sh"]
         with mock.patch.object(sandbox, "limits_prefix", return_value=broken):
             self.assertEqual(self.run_in("echo out"), "cannot start")

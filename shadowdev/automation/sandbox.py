@@ -43,6 +43,8 @@ HIDDEN = ("/var/log", "/var/backups", "/var/crash", "/var/mail", "/var/spool", "
 HOMEBREW = "/home/linuxbrew"  # the one home that holds tools, not a user's files
 # Where the sandbox's DNS queries go when it has its own network: pasta answers there, from the machine's resolver.
 DNS = "169.254.1.1"
+# On stderr once a project command starts: without it, what else is there says why the sandbox didn't.
+STARTED = "shadowdev: command started"
 
 
 def env(home: Path, **extra: str) -> dict:
@@ -215,7 +217,7 @@ def wrap_command(command: str, cfg: Config, cwd: Path, also: list[Path] = ()) ->
     commands can't plant a change in another, which that repo's checks would never see, nor links in
     scratch where ShadowDev itself writes (its indexes, worktrees and report folders). The clones' git
     dirs are read-only."""
-    argv = ["sh", "-c", 'exec sh -c "$1" 2>&1', "sh", command]
+    argv = ["sh", "-c", f'echo "{STARTED}" >&2; exec sh -c "$1" 2>&1', "sh", command]
     dirs = run_dirs(cfg, cwd)
     if not dirs:  # not inside a run's folders: nothing is writable, and there are no clones
         return wrap(argv, cfg, [])

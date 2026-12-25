@@ -103,9 +103,10 @@ def run_command(cwd: Path, command: str, cfg: Config, label: str, cancel: Cancel
             finally:
                 watchdog.cancel()
                 proc.stdout.close()
-        if proc.returncode and not tail:  # perhaps the sandbox didn't even start
-            sandbox_says.seek(0)
-            tail += sandbox_says.read(OUTPUT_LIMIT)
+        sandbox_says.seek(0)
+        said = sandbox_says.read(OUTPUT_LIMIT)
+        if proc.returncode and sandbox.STARTED.encode() not in said:
+            tail += said
     cancel.check()
     output = tail.decode(errors="replace")[-OUTPUT_LIMIT:]
     took = time.monotonic() - started
