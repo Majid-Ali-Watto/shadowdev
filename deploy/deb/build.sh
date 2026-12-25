@@ -39,7 +39,7 @@ Maintainer: Majid Ali <majidaliqau@gmail.com>
 Homepage: https://github.com/Majid-Ali-Watto/shadowdev
 Installed-Size: $(du -sk "$root" | cut -f1)
 Depends: python3 (>= 3.11), python3-cryptography, git, bubblewrap, util-linux, python3-gi, gir1.2-glib-2.0, gir1.2-dbusmenu-glib-0.4
-Recommends: libnotify-bin, xdg-utils
+Recommends: libnotify-bin, passt, xdg-utils
 Description: Works on your Jira bugs and tasks with Claude Code, as you
  ShadowDev analyses a Jira issue assigned to you, changes the project's repos,
  runs their tests in a bubblewrap sandbox and opens a pull request with your

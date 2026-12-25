@@ -67,7 +67,13 @@ def _limits_card(user: User, hidden: str) -> str:
       older. Read every Slack interval.</p></div>
   <input type="checkbox" class="switch" role="switch" id="limit-slack_commands" name="slack_commands"
     aria-describedby="limit-slack_commands-hint"{" checked" if limits.slack_commands else ""}>
-</div>""" if heading == "Polling" else "")
+</div>""" if heading == "Polling" else f"""<div class="setting">
+  <div class="setting-text"><label for="limit-desktop_notifications">Notify me on this computer's desktop</label>
+    <p class="hint" id="limit-desktop_notifications-hint">When a run is done, failed or asks you a question. On the
+      computer ShadowDev runs on: a Linux desktop, not in Docker.</p></div>
+  <input type="checkbox" class="switch" role="switch" id="limit-desktop_notifications" name="desktop_notifications"
+    aria-describedby="limit-desktop_notifications-hint"{" checked" if limits.desktop_notifications else ""}>
+</div>""" if heading == "Runs" else "")
         + "".join(_number_row(limits, name, unit, detail) for name, unit, detail in items)
         for heading, items in LIMIT_GROUPS)
     tag = f'<span class="tag {"ok" if changed else "off"}">{"customized" if changed else "defaults"}</span>'

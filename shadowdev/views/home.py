@@ -32,6 +32,7 @@ NOTICES = {
     "github-removed": ("accounts", "GitHub account removed. Projects that used it need another one."),
     "claude": ("accounts", "Claude account saved."),
     "claude-removed": ("accounts", "Claude account removed. Projects that used it need another one."),
+    "claude-cap": ("accounts", "Daily cap saved."),
     "slack": ("accounts", "Slack account saved."),
     "slack-removed": ("accounts", "Slack account removed. Nothing is posted to Slack or read there for you any more."),
     "mcp": ("accounts", "MCP token made. Add it to your AI client now: it is shown only this once."),
@@ -48,6 +49,7 @@ NOTICES = {
     "limits": ("settings", "Timing and limits saved. Polls use them from their next round, runs from their start."),
     "runs-deleted": ("recent", "Selected runs removed from Recent runs."),
     "retried": ("recent", "Queued again. Progress shows up here."),
+    "queue-stopped": ("recent", "Your queued runs are stopped. Runs in progress go on."),
     "stopping": ("recent", "Stopping the run. Nothing more is pushed or written to Jira; the ticket is left as it was."),
 }
 

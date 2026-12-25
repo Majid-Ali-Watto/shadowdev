@@ -10,13 +10,20 @@ A clone's git dir is not in its work tree: it lives in the run's own `<workspace
 no sandboxed command can write. Every git command here names the git dir and the work tree
 explicitly, so a `.git` planted in the work tree (a folder or a file) is never read. Before each
 command the work tree is checked to be the same folder as when it was cloned, so a moved or
-replaced one stops the run instead of being committed from."""
+replaced one stops the run instead of being committed from.
+
+A network that goes away (a laptop that slept, a dropped VPN) must not hold a run for good: a transfer
+that stalls is given up, every command has a time limit, and stopping the run kills what talks to GitHub."""
 import os
 import shutil
+import signal
 import stat
 import subprocess
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from .cancel import NEVER, CancelToken
 
 TOKEN_ENV = "SHADOWDEV_GIT_TOKEN"  # noqa: S105 (a variable's name, not a secret)
 # Answers only for https://github.com, so a rewritten URL can never send the token elsewhere.
@@ -27,6 +34,10 @@ CREDENTIAL_HELPER = (
 )
 SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never",
         "-c", "core.sshCommand=false", "-c", "credential.helper="]
+# Below 1 byte/s for this long, git gives a transfer up (GitHub sends keepalives while it prepares one).
+STALL = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=120"]
+TIMEOUT_SECONDS = 3600  # of any git command: a big repo on a slow line may take long
+LIST_SECONDS = 60  # of listing a repo's branches, which web requests wait for
 
 
 @dataclass(frozen=True)
@@ -37,6 +48,7 @@ class Clone:
     path: Path
     gitdir: Path
     identity: tuple[int, int]
+    cancel: CancelToken = field(default=NEVER, compare=False, repr=False)  # its run's: kills a fetch or push
 
     @property
     def name(self) -> str:
@@ -71,43 +83,70 @@ def _verified(clone: Clone) -> None:
                            "or pushed from it")
 
 
-def _proc(cmd: list[str], cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *SAFE, *cmd], cwd=cwd, env=_env(**env), capture_output=True, text=True)
+class _Git(subprocess.Popen):
+    """A git command in its own process group: git's helper (git-remote-https) holds its output open, so
+    killing git alone would leave its reader waiting."""
+
+    def kill(self) -> None:
+        if self.poll() is None:
+            with suppress(ProcessLookupError):
+                os.killpg(self.pid, signal.SIGKILL)
 
 
-def _run(cmd: list[str], cwd: Path | None = None, **env: str) -> str:
-    proc = _proc(cmd, cwd, **env)
+def _proc(cmd: list[str], cwd: Path | None = None, cancel: CancelToken = NEVER, timeout: float | None = None,
+          errors: str = "replace", **env: str) -> subprocess.CompletedProcess:
+    """Run git. Its output is decoded here, not by subprocess: a repo's files need not be UTF-8, and a \\r
+    in one must not become a line break."""
+    timeout = timeout or TIMEOUT_SECONDS
+    with _Git(["git", *SAFE, *cmd], cwd=cwd, env=_env(**env), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+              start_new_session=True) as proc, cancel.tracking(proc):
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"git gave no answer in {timeout:g} seconds; is the network up?") from None
+        finally:
+            proc.kill()  # nothing to kill unless it was interrupted
+    if proc.returncode != 0:
+        cancel.check()  # stopped, not failed; what finished anyway (a push) counts
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out.decode(errors=errors), err.decode(errors=errors))
+
+
+def _run(cmd: list[str], cwd: Path | None = None, **how) -> str:
+    """What git printed; `how`: see _proc."""
+    proc = _proc(cmd, cwd, **how)
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(cmd[:2])} … failed: {proc.stderr.strip() or proc.stdout.strip()}")
     return proc.stdout.strip()
 
 
-def git(clone: Clone, *args: str, **env: str) -> str:
-    """A git command on the clone (its git dir and work tree named explicitly)."""
+def git(clone: Clone, *args: str, **how) -> str:
+    """A git command on the clone (its git dir and work tree named explicitly); `how`: see _proc."""
     _verified(clone)
-    return _run(_scoped(clone, list(args)), clone.path, **env)
+    return _run(_scoped(clone, list(args)), clone.path, **how)
 
 
-def _remote(token: str, *args: str, clone: Clone | None = None) -> str:
-    """A git command that talks to GitHub, authenticated with the developer's token; on a clone when given."""
-    cmd = ["-c", f"credential.helper={CREDENTIAL_HELPER}"]
+def _remote(token: str, *args: str, clone: Clone | None = None, cancel: CancelToken = NEVER,
+            timeout: float | None = None) -> str:
+    """A git command that talks to GitHub, authenticated with the developer's token; on a clone when given,
+    stopped with its run. `cancel`: the run's token, for a command on no clone."""
+    cmd = [*STALL, "-c", f"credential.helper={CREDENTIAL_HELPER}"]
     cwd = None
     if clone is not None:
         _verified(clone)
         cmd += _scoped(clone, list(args))
-        cwd = clone.path
+        cwd, cancel = clone.path, clone.cancel
     else:
         cmd += list(args)
-    return _run(cmd, cwd, **{TOKEN_ENV: token})
+    return _run(cmd, cwd, cancel=cancel, timeout=timeout, **{TOKEN_ENV: token})
 
 
 def repo_url(owner_repo: str) -> str:
     return f"https://github.com/{owner_repo}.git"
 
 
-def remote_branches(owner_repo: str, token: str, prefix: str = "") -> list[str]:
+def remote_branches(owner_repo: str, token: str, prefix: str = "", cancel: CancelToken = NEVER) -> list[str]:
     pattern = [f"refs/heads/{prefix}*"] if prefix else []
-    out = _remote(token, "ls-remote", "--heads", repo_url(owner_repo), *pattern)
+    out = _remote(token, "ls-remote", "--heads", repo_url(owner_repo), *pattern, cancel=cancel, timeout=LIST_SECONDS)
     return [line.split("refs/heads/", 1)[1] for line in out.splitlines() if "refs/heads/" in line]
 
 
@@ -117,13 +156,13 @@ def remote_branch_exists(owner_repo: str, token: str, branch: str) -> bool:
 
 def remote_branch_sha(owner_repo: str, token: str, branch: str) -> str | None:
     """The commit the branch is at on GitHub; None when there is no such branch."""
-    out = _remote(token, "ls-remote", "--heads", repo_url(owner_repo), f"refs/heads/{branch}")
+    out = _remote(token, "ls-remote", "--heads", repo_url(owner_repo), f"refs/heads/{branch}", timeout=LIST_SECONDS)
     return next((line.split("\t")[0] for line in out.splitlines() if line.endswith(f"refs/heads/{branch}")), None)
 
 
 def default_branch(owner_repo: str, token: str) -> str | None:
     """The branch the repo's HEAD points to on GitHub, e.g. main."""
-    out = _remote(token, "ls-remote", "--symref", repo_url(owner_repo), "HEAD")
+    out = _remote(token, "ls-remote", "--symref", repo_url(owner_repo), "HEAD", timeout=LIST_SECONDS)
     first = out.splitlines()[0] if out else ""
     return first.split("refs/heads/", 1)[1].split("\t")[0] if first.startswith("ref: refs/heads/") else None
 
@@ -132,21 +171,23 @@ def valid_branch_name(name: str) -> bool:
     return subprocess.run(["git", "check-ref-format", "--branch", name], capture_output=True, env=_env()).returncode == 0
 
 
-def clone(owner_repo: str, branch: str, dest: Path, gitdir: Path, token: str, shallow: bool = True) -> Clone:
+def clone(owner_repo: str, branch: str, dest: Path, gitdir: Path, token: str, shallow: bool = True,
+          cancel: CancelToken = NEVER) -> Clone:
     """Clone of one branch into the new folder `dest`, its git dir at the new `gitdir` (outside dest):
     by default shallow (just its latest commit); with `shallow` False its whole history, which a merge
     needs to find where two branches met. `dest/.git` is left as an empty folder: the sandbox mounts
-    the git dir there, read-only, for tools that use git."""
+    the git dir there, read-only, for tools that use git. `cancel`: the run's; it stops this and what
+    the clone later fetches or pushes."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     gitdir.parent.mkdir(parents=True, exist_ok=True)
     depth = ["--depth", "1"] if shallow else []
     _remote(token, "clone", "--quiet", *depth, "--single-branch", "--no-tags", "--branch", branch,
-            "--separate-git-dir", str(gitdir), repo_url(owner_repo), str(dest))
+            "--separate-git-dir", str(gitdir), repo_url(owner_repo), str(dest), cancel=cancel)
     if (dest / ".git").is_file():  # the gitfile git wrote: not needed, the git dir is named explicitly
         (dest / ".git").unlink()
     (dest / ".git").mkdir()
     st = dest.stat()
-    return Clone(dest, gitdir, (st.st_dev, st.st_ino))
+    return Clone(dest, gitdir, (st.st_dev, st.st_ino), cancel)
 
 
 def existing(path: Path, gitdir: Path) -> Clone:
@@ -205,7 +246,9 @@ def restore(clone: Clone, tree: str, index_file: Path) -> None:
     """Put the work tree back as it was at `tree` (a snapshot): the files added since are removed and the
     others written as they were. Ignored files are left alone, and the clone's own index is untouched."""
     now = snapshot(clone, index_file)
-    added = git(clone, "diff-tree", "-r", "-z", "--name-only", "--diff-filter=A", tree, now).split("\0")
+    # surrogateescape: a file name that is not UTF-8 still names the file to remove.
+    added = git(clone, "diff-tree", "-r", "-z", "--name-only", "--diff-filter=A", tree, now,
+                errors="surrogateescape").split("\0")
     for path in filter(None, added):
         (clone.path / path).unlink(missing_ok=True)
     git(clone, "read-tree", tree, GIT_INDEX_FILE=str(index_file))

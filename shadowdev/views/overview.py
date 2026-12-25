@@ -76,7 +76,7 @@ def _needs(user: User, o: Overview, now: float) -> str:
     more = len(o.needs) - SHOWN
     if more > 0:
         items.append(f'<li class="muted">{plural(more, "more run")} under '
-                     f'<a href="/?tab=recent&amp;status=question">Recent runs</a></li>')
+                     f'<a href="/?tab=recent&amp;status=needs">Recent runs</a></li>')
     count = needs_count(user, o)
     head = (f'<div class="card-head"><h3>Needs you</h3>'
             f'<span class="tag {"warn" if count else "ok"}">{count or "nothing"}</span></div>')
@@ -137,8 +137,12 @@ NEAR = 0.9  # a window this full is shown as a warning
 
 def _meter(label: str, used: float, resets: float) -> str:
     """One usage window: how much of it is used (amber once nearly full), and when it resets."""
+    return _bar(label, f"{round(used * 100)}% · resets {when(resets)}", used)
+
+
+def _bar(label: str, said: str, used: float) -> str:
     percent = round(used * 100)
-    return (f'<div class="meter"><div class="row2"><span>{label}</span><span>{percent}% · resets {esc(when(resets))}</span>'
+    return (f'<div class="meter"><div class="row2"><span>{label}</span><span>{esc(said)}</span>'
             f'</div><div class="bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{percent}" '
             f'aria-label="{label}"><i class="{"warn" if used >= NEAR else ""}" style="width:{min(100, percent)}%"></i></div></div>')
 
@@ -148,6 +152,8 @@ def _claude(o: Overview) -> str:
     for account in o.claude:
         tag = ' <span class="tag warn">at its limit</span>' if account.held else ""
         meters = "".join(_meter(label, *account.windows[name]) for name, label in WINDOWS if name in account.windows)
+        if account.cap:
+            meters += _bar("Daily cap", f"${account.spent:,.2f} of ${account.cap:,.2f}", account.spent / account.cap)
         accounts.append(f'<div class="acct">{esc(account.label)}{tag}</div>'
                         + (meters or '<p class="hint">Not known yet: it shows after this account\'s next request.</p>'))
     body = "".join(accounts) or '<p class="muted">No Claude account connected. Add one under Accounts.</p>'

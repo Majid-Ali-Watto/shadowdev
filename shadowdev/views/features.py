@@ -92,12 +92,14 @@ SECTIONS = [
         ("Live logs.", "Your runs' log lines as they happen, like a terminal."),
         ("Asks first.", "Deleting, stopping, saving changes and signing out are confirmed in a dialog."),
         ("Tell me.", "Decisions, missing ticket fields and failed runs by Slack, email, or only on this page."),
+        ("On your desktop.", "A notification when a run is done, failed or asks you (Linux)."),
         ("Activity.", "Every sign-in and change to your accounts and projects, searchable, with filters by type and time, a page at a time."),
     ]),
     ("Accounts and limits", "", [
         ("Many accounts.", "Office and personal Jira, GitHub and Claude; each project picks its own."),
         ("Usage limits.", "Holds runs before a Claude limit cuts them off and resumes after the reset."),
         ("Switch Claude.", "Or carries on with your other Claude account, conversation included."),
+        ("Daily cap.", "What each Claude account may spend a day before new runs wait until midnight."),
         ("Refused tokens.", "A token Jira, GitHub, Slack or Claude keeps refusing is set aside and you are told; "
                             "GitHub expiry is warned a week ahead."),
         ("Shared projects.", "Add one by pasting repo URLs and Jira keys; teammates join with their own accounts."),
@@ -112,12 +114,12 @@ SECTIONS = [
         ("Graceful restarts.", "Runs in progress finish; queued ones start again."),
     ]),
     ("Safe by design", "", [
-        ("Sandboxed.", "Claude and the tests run in bubblewrap: no secrets, no other runs, no home folder."),
+        ("Sandboxed.", "Claude and the tests run in bubblewrap: no secrets, other runs, logs or home folder, nor, with passt, your machine's services."),
         ("No code kept.", "A run's clones and Claude's transcript are deleted when it ends."),
         ("Your issues only.", "Only issues assigned to you, checked against Jira before each run."),
         ("Encrypted tokens.", "Stored encrypted; never shown back, never in a URL or log."),
         ("Tests can't cheat.", "Setup and test commands may not change committed code; no new failures allowed."),
-        ("Nothing risky pushed.", "A change never edits CI workflows or carries a token or private key."),
+        ("Nothing risky pushed.", "A change never edits CI configuration, CODEOWNERS or git hooks, or carries a token or private key."),
         ("Humans approve.", "PRs still need your team's review; CI stays the judge of tests."),
     ]),
 ]

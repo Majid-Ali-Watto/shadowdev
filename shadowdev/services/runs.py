@@ -98,10 +98,7 @@ class RunService:
         chosen = {}
         for project in {p.id: p for p in projects.values()}.values():
             names = [r.partition(":")[2] for r in repos if r.partition(":")[0] == str(project.id)]
-            try:
-                chosen[project.id] = rules.chosen_repos(project.repos, names)
-            except ValueError as e:
-                raise UserError(f"{project.name}: {e}.") from None
+            chosen[project.id] = rules.chosen_repos(project.repos, names)
 
         urgencies: dict[str, int] = {}  # by Jira priority, filled as each issue is checked
 
@@ -149,7 +146,8 @@ class RunService:
         notes = {k: "\n".join(filter(None, [general, parts.get(k)])) for k in keys}
         if sequence and len(keys) > 1:
             refusals = self.queue.submit_sequence(
-                [(projects[k], [k], notes[k], chosen[projects[k].id], batches.get(projects[k].id)) for k in keys], user.id, delay)
+                [(projects[k], [k], notes[k], chosen[projects[k].id], batches.get(projects[k].id), urgencies.get(k, 2))
+                 for k in keys], user.id, delay)
         else:
             refusals = [self.queue.submit(projects[k], [k], user.id, note=notes[k], repos=chosen[projects[k].id],
                                           urgency=urgencies.get(k, 2), batch=batches.get(projects[k].id),
@@ -189,3 +187,8 @@ class RunService:
         """Stop one of the developer's queued or running runs. Its ticket is left as it was."""
         if not ID_RE.fullmatch(run_id) or not self.queue.stop_run(int(run_id), user.id):
             raise UserError("That run has already finished, or is not yours.")
+
+    def stop_queued(self, user: User) -> None:
+        """Stop all of the developer's queued runs; the ones in progress go on."""
+        if not self.queue.stop_queued(user.id):
+            raise UserError("None of your runs is queued.")

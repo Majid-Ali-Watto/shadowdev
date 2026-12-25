@@ -87,7 +87,7 @@ main:has(> .shell) { max-width:none; }
 .side-actions { display:flex; align-items:center; gap:8px; }
 .side-actions form { flex:1; } .side-actions form button { width:100%; }
 .content { width:100%; min-width:0; padding:28px 32px 64px; }
-[role="tabpanel"] > .alert { margin:0 0 12px; }
+[role="tabpanel"] > .alert, .content > .alert { margin:0 0 12px; }
 .intro { margin:0 0 12px; }
 
 /* Cards */
@@ -114,7 +114,7 @@ main:has(> .shell) { max-width:none; }
 
 /* Form controls */
 label { display:block; margin:14px 0; font-size:14px; font-weight:500; }
-label > .sub { display:block; margin-top:2px; font-size:13px; font-weight:400; color:var(--muted); }
+label > .sub, .label > .sub { display:block; margin-top:2px; font-size:13px; font-weight:400; color:var(--muted); }
 .optional { margin-left:6px; font-size:11.5px; font-weight:500; color:var(--muted); padding:1px 7px;
             border-radius:999px; background:var(--bg); border:1px solid var(--line); vertical-align:1px; }
 /* Text fields, selects and textareas share one look: a field, its hover, focus, error and disabled states. */
@@ -349,6 +349,9 @@ button.secondary.busy::after, button.danger.busy::after { border-color:var(--tex
 .command-head time { margin-left:auto; }
 .command-text { margin-top:6px; overflow-wrap:anywhere; }
 .items small.usage { display:block; margin-top:3px; font-size:12.5px; color:var(--muted); }
+.items form.cap { display:flex; align-items:center; gap:8px; margin-top:8px; }
+.cap label { margin:0; font-size:13px; font-weight:400; color:var(--muted); }
+.cap .unit-input span { padding:0 0 0 12px; }
 .items small.usage .tag { font-size:11px; padding:1px 7px; margin-right:4px; }
 .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); column-gap:14px; }
 details.more { margin:10px 0; }

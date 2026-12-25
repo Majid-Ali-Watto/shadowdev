@@ -403,6 +403,18 @@ class PagesWebTest(WebTest):
         self.assertIn('aria-valuenow="3" aria-label="Analysing: phase 3 of 6"', page)
         self.assertIn('<div class="v">1</div><div class="s">1 queued', page)  # running now
         self.assertIn('<div class="k">Done, last 7 days</div><div class="v">1</div>', page)
+        # The rest of what needs them is one filter away; and queued runs can be stopped together.
+        for n in range(6, 13):
+            self.runs.update(self.runs.add(f"MAR-{n}", uid, market.id, "marketplace"), "failed", "no")
+        overview = self.request("GET", "/overview")[2]
+        self.assertIn('<a href="/?tab=recent&amp;status=needs">Recent runs</a>', overview)
+        found = self.request("GET", "/runs?status=needs")[2]
+        self.assertEqual((found.count('class="badge failed"'), found.count('class="badge question"')), (9, 1))
+        self.assertNotIn("Stop all queued", found)  # one: it has its own Stop
+        self.runs.add("MAR-20", uid, market.id, "marketplace")
+        self.assertIn("Stop all queued (2)</button>", self.request("GET", "/runs")[2])
+        for n in range(6, 13):
+            self.runs.update(self.runs.add(f"MAR-{n}", uid, market.id, "marketplace"), "done")
         # What the page loads to keep itself up to date: the same panel.
         panel = self.request("GET", "/overview")[2]
         self.assertTrue(panel.startswith('<div id="overview" data-needs="2">'), panel[:80])

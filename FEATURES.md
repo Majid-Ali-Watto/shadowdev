@@ -91,6 +91,7 @@ flowchart LR
 - **Live logs.** Your runs' log lines as they happen, like a terminal.
 - **Asks first.** Deleting, stopping, saving changes and signing out are confirmed in a dialog.
 - **Tell me.** Decisions, missing ticket fields and failed runs by Slack, email, or only on the page.
+- **On your desktop.** A notification when a run is done, failed or asks you (Linux).
 - **Activity.** Every sign-in and change to your accounts and projects, searchable, with filters by type and time, a page at a time.
 
 ## Accounts and limits
@@ -98,6 +99,7 @@ flowchart LR
 - **Many accounts.** Office and personal Jira, GitHub and Claude; each project picks its own.
 - **Usage limits.** Holds runs before a Claude limit cuts them off and resumes after the reset.
 - **Switch Claude.** Or carries on with your other Claude account, conversation included.
+- **Daily cap.** What each Claude account may spend a day before new runs wait until midnight.
 - **Refused tokens.** A token Jira, GitHub, Slack or Claude keeps refusing is set aside and you are told; GitHub expiry is warned a week ahead.
 - **Shared projects.** Add one by pasting repo URLs and Jira keys; teammates join with their own accounts.
 - **Your AI client.** Ask Claude Code or another MCP client what ShadowDev is doing on an issue: status, stage, PR links, the last message. The run log stays in the web page. Read only, with a token of your own that you can replace or revoke.
@@ -124,10 +126,10 @@ flowchart LR
     Sandbox -. no access .-> S
 ```
 
-- **Sandboxed.** Claude and the tests can't see secrets, other runs or your home folder.
+- **Sandboxed.** Claude and the tests can't see secrets, other runs, your logs or your home folder, nor, with `passt`, reach your machine's services.
 - **No code kept.** Clones and Claude's transcript are deleted when a run ends.
 - **Your issues only.** Assigned to you, checked against Jira before each run.
 - **Encrypted tokens.** Never shown back, never in a URL or log.
 - **Tests can't cheat.** Setup and test commands may not change committed code; no new failures allowed.
-- **Nothing risky pushed.** A change never edits CI workflows or carries a token or private key.
+- **Nothing risky pushed.** A change never edits CI configuration, `CODEOWNERS` or git hooks, or carries a token or private key.
 - **Humans approve.** PRs still need your team's review; CI stays the judge of tests.

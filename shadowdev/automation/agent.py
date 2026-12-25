@@ -83,11 +83,16 @@ def config_dirs(envs: list[dict]) -> list[Path]:
 
 
 def _run(cmd: list[str], prompt: str, cwd: Path, env: dict, timeout: int) -> dict:
-    proc = subprocess.run(cmd, input=prompt, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    with sandbox.Process(cmd, cwd=cwd, env=env, text=True,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            out, err = proc.communicate(prompt, timeout=timeout)
+        finally:
+            proc.kill()  # nothing to kill unless it was interrupted
     try:
-        result = json.loads(proc.stdout)
+        result = json.loads(out)
     except json.JSONDecodeError:
-        raise RuntimeError(f"claude exited {proc.returncode}: {(proc.stderr or proc.stdout)[-2000:]}") from None
+        raise RuntimeError(f"claude exited {proc.returncode}: {(err or out)[-2000:]}") from None
     if proc.returncode != 0 or result.get("is_error"):
         raise RuntimeError(f"claude failed: {str(result.get('result'))[:2000]}")
     return result
@@ -206,7 +211,7 @@ class ClaudeSession:
         conversations along. False when there is none."""
         now = time.time()
         for n, env in enumerate(self.spares):
-            if limits.USAGE.held(env["CLAUDE_CONFIG_DIR"], now):
+            if limits.held(env["CLAUDE_CONFIG_DIR"], now):
                 continue
             old, new = Path(self.env["CLAUDE_CONFIG_DIR"]), Path(env["CLAUDE_CONFIG_DIR"])
             for folder in session_dirs(old, self.cwd):
@@ -263,8 +268,8 @@ class ClaudeSession:
         timeout = self.cfg.claude_timeout_seconds
         result, working = None, None
         with tempfile.TemporaryFile("w+") as stderr:
-            proc = subprocess.Popen(cmd, cwd=self.cwd, env=self.env, text=True,
-                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr)
+            proc = sandbox.Process(cmd, cwd=self.cwd, env=self.env, text=True,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr)
             watchdog = threading.Timer(timeout, proc.kill)
             watchdog.start()
             with self.cancel.tracking(proc):
@@ -302,6 +307,7 @@ class ClaudeSession:
                 stderr.seek(0)
                 return None, working, f"claude exited {proc.returncode} without a result: {stderr.read()[-2000:]}"
         runlog.add_usage(result.get("total_cost_usd"), result.get("num_turns"))
+        limits.SPEND.add(account, result.get("total_cost_usd"), time.time())
         if result.get("is_error"):
             return None, working, f"claude failed: {str(result.get('result'))[:2000]}"
         if "structured_output" not in result:

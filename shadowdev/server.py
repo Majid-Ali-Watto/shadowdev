@@ -9,6 +9,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .app import App, build_app
+from .automation import workspace
+from .clients import desktop
 from .config import Config
 from .routes import LIMITS, ROUTES
 from .routes.ratelimit import RateLimiter
@@ -137,6 +139,11 @@ def make_handler(app: App, limiter: RateLimiter | None = None) -> type[BaseHTTPR
 
 def serve(cfg: Config) -> None:
     app = build_app(cfg)
+    # First its address: a second server started by mistake stops here, before it touches the first one's runs.
+    server = Server((cfg.host, cfg.port), make_handler(app))
+    workspace.sweep(cfg)
+    if desktop.available():
+        app.queue.desktop = desktop.notify
     app.queue.start()  # resumes the runs that were queued when the server stopped
     app.privacy.start()  # Atlassian's personal data reporting
     app.account_checks.start()  # GitHub tokens refused or about to expire, told to their developers
@@ -146,7 +153,6 @@ def serve(cfg: Config) -> None:
     app.releases.start()  # finished tickets moved by their projects' status rules, for those who switched it on
     app.outbox.start()  # PRs and Slack replies that waited for their developers' working hours
     log.info("Jira sites: %s", ", ".join(cfg.jira_sites))
-    server = Server((cfg.host, cfg.port), make_handler(app))
     log.info("listening on http://%s:%d; developers open %s (Jira webhook at /webhook)", cfg.host, cfg.port, cfg.public_url)
     # Stopped by SIGTERM (systemd, `make down`) or Ctrl+C: nothing new is taken, the runs in progress
     # finish, and what is queued starts again with the server. A second signal stops those runs now.

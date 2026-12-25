@@ -476,7 +476,7 @@ def _process(keys: list[str], project: Project, actor: Actor, cfg: Config, jira:
         # repo, at the same time. One issue sent back since (reopened) is worked on again.
         token = actor.github.token
         with ThreadPoolExecutor(max_workers=min(8, len(project.repos))) as pool:
-            listed = pool.map(lambda r: gitops.remote_branches(r.github, token), project.repos)
+            listed = pool.map(lambda r: gitops.remote_branches(r.github, token, cancel=cancel), project.repos)
             remote = dict(zip((r.name for r in project.repos), listed, strict=True))
         reopened = False
         for issue in list(issues):
@@ -723,7 +723,8 @@ def _clone_repos(targets: list[tuple[Repo, str]], continued: dict[str, dict | No
         cancel.check()
         start = branch if repo.name in continued else base
         with timings.step(f"clone {repo.name}"):
-            clone = gitops.clone(repo.github, start, workspace / repo.name, gitops.gitdirs_of(workspace) / repo.name, token)
+            clone = gitops.clone(repo.github, start, workspace / repo.name, gitops.gitdirs_of(workspace) / repo.name, token,
+                                 cancel=cancel)
             if start != branch:
                 gitops.checkout_new(clone, branch)
             commit = gitops.head(clone)

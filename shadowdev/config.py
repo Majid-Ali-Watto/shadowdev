@@ -96,6 +96,18 @@ def _home_paths(value: str | None, default: tuple[str, ...], name: str) -> tuple
     return paths
 
 
+ALL_PORTS = (0,)
+
+
+def _ports(value: str | None) -> tuple[int, ...]:
+    if (value or "").strip().lower() == "all":
+        return ALL_PORTS
+    ports = [p.strip() for p in (value or "").split(",") if p.strip()]
+    if any(not re.fullmatch(r"[1-9][0-9]{0,4}", p) or int(p) > 65535 for p in ports):
+        raise SystemExit(f"SANDBOX_HOST_PORTS: {value!r} must be ports separated by commas, like 5432,6379, or all")
+    return tuple(int(p) for p in ports)
+
+
 # Once .env settings, now each developer's own (models.limits, on the Settings tab).
 MOVED_TO_SETTINGS = ("JIRA_POLLING", "JIRA_POLL_MINUTES", "REVIEW_POLL_SECONDS", "REVIEW_QUIET_SECONDS",
                      "CLAUDE_TIMEOUT_MINUTES", "COMMAND_TIMEOUT_MINUTES", "MAX_PARALLEL_RUNS", "MAX_FIX_ATTEMPTS")
@@ -136,6 +148,8 @@ class Config:
     # Caps for a command or Claude, through a systemd scope (see sandbox.limits_prefix); 0 turns one off.
     sandbox_memory_mb: int = 4096
     sandbox_tasks_max: int = 2048
+    # Ports of this machine's localhost a run's commands may reach, e.g. a dev database; ALL_PORTS: every one.
+    sandbox_host_ports: tuple[int, ...] = ()
     sandbox_tmp_mb: int = 1024  # size of the sandbox's /tmp and home (bwrap --size, when bwrap has it)
     data_dir: Path = STATE_DIR / "data"  # database and per-developer Claude config; never in a sandbox
     worktree_root: Path = STATE_DIR / "worktrees"
@@ -211,6 +225,7 @@ class Config:
             sandbox_caches=_home_paths(env.get("SANDBOX_HOME_CACHES"), SANDBOX_CACHES, "SANDBOX_HOME_CACHES"),
             sandbox_memory_mb=_cap(env.get("SANDBOX_MEMORY_MB"), 4096, "SANDBOX_MEMORY_MB"),
             sandbox_tasks_max=_cap(env.get("SANDBOX_TASKS_MAX"), 2048, "SANDBOX_TASKS_MAX"),
+            sandbox_host_ports=_ports(env.get("SANDBOX_HOST_PORTS")),
             sandbox_tmp_mb=_cap(env.get("SANDBOX_TMP_MB"), 1024, "SANDBOX_TMP_MB"),
             smtp=smtp,
             metrics_token=metrics_token,

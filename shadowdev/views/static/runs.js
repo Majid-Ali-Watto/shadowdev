@@ -35,7 +35,13 @@ ShadowDev.mount(() => {
     unsettled = moved;
     const n = ++latest;
     const response = await fetch("/runs?" + query).catch(() => null);
-    if (n !== latest || !response || !response.ok) return;
+    if (n !== latest) return;
+    if (!response || !response.ok) {
+      return ShadowDev.stale(response && response.status === 401
+        ? "You were signed out, so what is shown here is no longer updated. Reload the page to sign in again."
+        : "ShadowDev is not answering, so what is shown here may be out of date. Trying again…");
+    }
+    ShadowDev.stale("");
     const html = await response.text();
     if (n !== latest) return;
     const ticked = new Set(boxes().filter(b => b.checked).map(b => b.value));

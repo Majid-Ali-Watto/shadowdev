@@ -7,7 +7,7 @@ For whoever runs the server. The first run, step by step, is [INSTALL.md](../INS
 ## Requirements
 
 - **Linux** directly: Python 3.11+, git, [bubblewrap](https://github.com/containers/bubblewrap)
-  (`bwrap`), `prlimit` (util-linux), the [Claude Code](https://claude.com/claude-code) CLI, and
+  (`bwrap`), `pasta` (passt; optional: keeps runs off this machine's `localhost`), `prlimit` (util-linux), the [Claude Code](https://claude.com/claude-code) CLI, and
   [uv](https://docs.astral.sh/uv/) to install ShadowDev's one dependency, `cryptography`
 - **macOS, Windows, or Linux** in Docker: Docker Desktop (on Windows with WSL2), or Docker Engine
   with its compose plugin. The image brings all of the above, with node, npm and uv for the

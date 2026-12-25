@@ -146,8 +146,8 @@ class LimitsTest(unittest.TestCase):
         self.assertEqual(Limits.from_json('{"github_poll_minutes": true, "max_fix_attempts": 2.5}'), Limits())
         self.assertEqual(Limits.from_json('{"jira_poll_minutes": 0, "max_parallel_runs": 7, "jira_polling": 1}'),
                          Limits(max_parallel_runs=7))  # out of range or the wrong type: the default
-        form = {"jira_polling": "on", "jira_poll_minutes": "5", "github_poll_minutes": "0.5", "slack_poll_minutes": "1.5",
-                "review_quiet_minutes": "0",
+        form = {"jira_polling": "on", "desktop_notifications": "on", "jira_poll_minutes": "5", "github_poll_minutes": "0.5",
+                "slack_poll_minutes": "1.5", "review_quiet_minutes": "0",
                 "claude_timeout_minutes": "60", "command_timeout_minutes": "10", "max_parallel_runs": "2",
                 "max_fix_attempts": "4", "token_retries": "2", "token_retry_minutes": "120"}
         self.assertEqual(limits.from_form(form), Limits(
@@ -155,6 +155,7 @@ class LimitsTest(unittest.TestCase):
             claude_timeout_minutes=60, command_timeout_minutes=10, max_parallel_runs=2, max_fix_attempts=4,
             token_retries=2, token_retry_minutes=120))
         self.assertFalse(limits.from_form({**form, "jira_polling": ""}).jira_polling)
+        self.assertFalse(limits.from_form({**form, "desktop_notifications": ""}).desktop_notifications)
         for name, value in (("jira_poll_minutes", "0.5"), ("slack_poll_minutes", "0.2"), ("github_poll_minutes", "0.333"),
                             ("review_quiet_minutes", "1e1"), ("claude_timeout_minutes", "nan"), ("claude_timeout_minutes", "x"),
                             ("max_parallel_runs", "21"), ("max_fix_attempts", "-1"), ("command_timeout_minutes", ""),

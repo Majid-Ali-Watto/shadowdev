@@ -207,11 +207,13 @@ class RunRepository:
             return conn.execute(f"SELECT * FROM runs WHERE user_id = ?{where} ORDER BY id DESC LIMIT ?",  # noqa: S608
                                 (user_id, *statuses, limit)).fetchall()
 
-    def mark_stopping(self, run_id: int) -> None:
-        """Only while it is queued or running: a run that already ended keeps its status."""
+    def mark_stopping(self, run_id: int, only_queued: bool = False) -> bool:
+        """Only while it is queued (or running, unless `only_queued`): a run that already ended keeps its
+        status. False when it was left as it is."""
         with closing(self.db.connect()) as conn, conn:
-            conn.execute("UPDATE runs SET status = 'stopping', message = 'stop requested', updated = ? "
-                         "WHERE id = ? AND status IN ('queued', 'running')", (time.time(), run_id))
+            return conn.execute("UPDATE runs SET status = 'stopping', message = 'stop requested', updated = ? "
+                                "WHERE id = ? AND status IN ('queued', ?)",
+                                (time.time(), run_id, "queued" if only_queued else "running")).rowcount == 1
 
     def last_status(self, user_id: int, project_id: int, issue_key: str) -> str | None:
         """How the developer's latest run of the issue (alone or in a group) in the project ended."""
@@ -263,9 +265,10 @@ class RunRepository:
                 "FROM runs r LEFT JOIN projects p ON p.id = r.project_id "
                 f"LEFT JOIN sites s ON s.cloud_id = p.cloud_id WHERE {sql_where} ORDER BY r.id DESC LIMIT ? OFFSET ?",
                 (*args, PAGE_SIZE, (f.page - 1) * PAGE_SIZE)).fetchall()
+            queued = conn.execute("SELECT COUNT(*) FROM runs WHERE user_id = ? AND status = 'queued'", (user_id,)).fetchone()[0]
             projects = [row[0] for row in conn.execute(
                 "SELECT DISTINCT project FROM runs WHERE user_id = ? ORDER BY project COLLATE NOCASE", (user_id,))]
-        return RunPage(rows, total, f, projects)
+        return RunPage(rows, total, f, projects, queued)
 
     def first_time(self, event_id: str, at: int, forget_before: int) -> bool:
         """Record a webhook event; False if it was seen before. Events older than `forget_before`

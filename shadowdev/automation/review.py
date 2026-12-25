@@ -142,7 +142,7 @@ def address_review(repo: Repo, number: int, branch: str, slack: tuple[str, str] 
         with run_folders(cfg, project, f"fix-{repo.name}-{number}", config_dirs(envs)) as (workspace, scratch, gits):
             worktree = workspace / repo.name
             with timings.step(f"clone {repo.name}"):
-                clone = gitops.clone(repo.github, branch, worktree, gits / repo.name, token)
+                clone = gitops.clone(repo.github, branch, worktree, gits / repo.name, token, cancel=cancel)
             checkout = Checkout(label, repo, branch, gitops.head(clone), clone, cancel=cancel)
             model, effort = MODELS["standard"]
             claude, stronger = _session(workspace, envs, label, cfg, cancel, on_model, model, effort)
@@ -247,7 +247,7 @@ def fix_ci(repo: Repo, number: int, branch: str, sha: str, project: Project, act
         with run_folders(cfg, project, f"ci-{repo.name}-{number}", config_dirs(envs)) as (workspace, scratch, gits):
             worktree = workspace / repo.name
             with timings.step(f"clone {repo.name}"):
-                clone = gitops.clone(repo.github, branch, worktree, gits / repo.name, actor.github.token)
+                clone = gitops.clone(repo.github, branch, worktree, gits / repo.name, actor.github.token, cancel=cancel)
             commit = gitops.head(clone)
             if commit != sha:
                 outcome = "skipped"
@@ -298,7 +298,7 @@ def fix_conflicts(repo: Repo, number: int, branch: str, project: Project, actor:
         with run_folders(cfg, project, f"merge-{repo.name}-{number}", config_dirs(envs)) as (workspace, scratch, gits):
             worktree = workspace / repo.name
             with timings.step(f"clone {repo.name} and merge {base}"):
-                clone = gitops.clone(repo.github, branch, worktree, gits / repo.name, token, shallow=False)
+                clone = gitops.clone(repo.github, branch, worktree, gits / repo.name, token, shallow=False, cancel=cancel)
                 base_commit, files = gitops.start_merge(clone, repo.github, base, token, *who)
             log.info("%s: %s merged in; %d file(s) in conflict for %s", label, base, len(files), actor.display_name)
             # Tested like a change cut from the new base: only failures that base doesn't have count.
@@ -387,7 +387,8 @@ def review_pr(repo: Repo, number: int, thread: tuple[str, str], project: Project
         envs = claude_envs(cfg, actor)
         with run_folders(cfg, project, f"review-{repo.name}-{number}", config_dirs(envs)) as (workspace, scratch, gits):
             with timings.step(f"clone {repo.name}"):
-                clone = gitops.clone(repo.github, head, workspace / repo.name, gits / repo.name, actor.github.token)
+                clone = gitops.clone(repo.github, head, workspace / repo.name, gits / repo.name, actor.github.token,
+                                     cancel=cancel)
             if gitops.head(clone) != sha:  # the branch moved on since the diff was read: that is not what is reviewed
                 outcome = "skipped"
                 return outcome, f"{url} was updated while it was read; not reviewed", "closed"
@@ -395,7 +396,7 @@ def review_pr(repo: Repo, number: int, thread: tuple[str, str], project: Project
                 # The repository's instructions for AI tools, as on the base branch: the PR can't
                 # change how it is judged. Cloned outside the workspace; only those files are copied in.
                 base_clone = gitops.clone(repo.github, base, scratch / "base" / repo.name, gits / f"base-{repo.name}",
-                                          actor.github.token)
+                                          actor.github.token, cancel=cancel)
                 guides = guidance.find(base_clone, f"{guidance.COPY_DIR}/{repo.name}")
                 guidance.copy_into(guides, base_clone.path, workspace)
             claude = ClaudeSession(workspace, envs[0], label=label, cfg=cfg, cancel=cancel, spares=envs[1:])

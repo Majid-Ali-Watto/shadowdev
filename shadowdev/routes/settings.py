@@ -229,6 +229,8 @@ ROUTES = {
         p.user, p.form.get("claude_token", ""), p.form.get("claude_label", "")))),
     ("POST", "/claude/remove"): Route(action("claude-removed", lambda req, p: req.app.accounts.remove_claude(
         p.user, id_text(p.form.get("claude_account_id", ""))))),
+    ("POST", "/claude/cap"): Route(action("claude-cap", lambda req, p: req.app.accounts.set_claude_cap(
+        p.user, id_text(p.form.get("claude_account_id", "")), p.form.get("dollars", "")))),
     ("POST", "/slack"): Route(action("slack", lambda req, p: req.app.accounts.connect_slack(
         p.user, p.form.get("slack_token", "")))),
     ("POST", "/slack/remove"): Route(action("slack-removed", lambda req, p: req.app.accounts.remove_slack(p.user))),
@@ -243,6 +245,7 @@ ROUTES = {
         p.user, id_text(p.form.get("run_id", "")), resume=p.form.get("from") == "analysis"))),
     ("POST", "/stop"): Route(action("stopping", lambda req, p: req.app.run_service.stop(
         p.user, id_text(p.form.get("run_id", ""))))),
+    ("POST", "/runs/stop-queued"): Route(action("queue-stopped", lambda req, p: req.app.run_service.stop_queued(p.user))),
     ("POST", "/pause"): Route(action("paused", lambda req, p: req.app.accounts.set_paused(p.user, True))),
     ("POST", "/resume"): Route(action("resumed", lambda req, p: req.app.accounts.set_paused(p.user, False))),
     ("POST", "/limits"): Route(action("limits", lambda req, p: req.app.accounts.set_limits(p.user, p.form))),

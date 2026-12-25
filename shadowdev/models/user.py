@@ -71,6 +71,7 @@ class ClaudeAccount:
     token: str = field(repr=False)  # `claude setup-token` OAuth token, or an Anthropic API key
     config_key: str  # its own Claude config directory, data/claude/<config_key>
     lost: bool = False  # Claude kept refusing the token (clients/refusals.py): no run uses it until a new one is saved
+    daily_cap: float = 0  # US dollars a day after which no new run starts on it (automation/limits.Spend); 0: none
 
 
 @dataclass(frozen=True)

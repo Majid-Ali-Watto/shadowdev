@@ -159,6 +159,10 @@ class UserRepository:
                 "ON CONFLICT (user_id, label) DO UPDATE SET token = excluded.token, lost = 0 RETURNING id",
                 (user_id, label, self.db.encrypt(token), config_key)).fetchone()[0]
 
+    def set_claude_cap(self, claude_account_id: int, dollars: float) -> None:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("UPDATE claude_accounts SET daily_cap = ? WHERE id = ?", (dollars, claude_account_id))
+
     def set_github_expires(self, github_account_id: int, expires: float) -> None:
         """When GitHub now says the account's token expires (0: never)."""
         with closing(self.db.connect()) as conn, conn:
@@ -264,7 +268,8 @@ class UserRepository:
         github = tuple(GitHubAccount(g["id"], g["label"], g["login"], self.db.decrypt(g["token"]), g["git_name"], g["git_email"],
                                      g["expires"], bool(g["lost"]), g["warned"])
                        for g in conn.execute("SELECT * FROM github_accounts WHERE user_id = ? ORDER BY id", (uid,)))
-        claude = tuple(ClaudeAccount(c["id"], c["label"], self.db.decrypt(c["token"]), c["config_key"], bool(c["lost"]))
+        claude = tuple(ClaudeAccount(c["id"], c["label"], self.db.decrypt(c["token"]), c["config_key"], bool(c["lost"]),
+                                     c["daily_cap"])
                        for c in conn.execute("SELECT * FROM claude_accounts WHERE user_id = ? ORDER BY id", (uid,)))
         subs = {s["project_id"]: subscription_of(s)
                 for s in conn.execute("SELECT * FROM subscriptions WHERE user_id = ?", (uid,))}

@@ -430,7 +430,7 @@ class SequenceTest(QueueEnv):
             return "done", "ok"
 
         pool = self.pool(fake_process)
-        items = [(self.market, [f"MAR-{n}"], "", (), None) for n in (1, 2, 3)]
+        items = [(self.market, [f"MAR-{n}"], "", (), None, 2) for n in (1, 2, 3)]
         self.assertEqual(pool.submit_sequence(items, me, 0.3), [None, None, None])
         self.wait_for(lambda: events)
         waiting = {r["issue_key"]: (r["status"], r["message"]) for r in self.runs.recent(me)}
@@ -447,7 +447,7 @@ class SequenceTest(QueueEnv):
     def test_an_issue_waiting_for_its_turn_can_be_stopped_and_the_next_still_runs(self):
         me, started, release = self.developer(), [], threading.Event()
         pool = self.pool(fake_process_factory(started, block=release))
-        items = [(self.market, [f"MAR-{n}"], "", (), None) for n in (1, 2, 3)]
+        items = [(self.market, [f"MAR-{n}"], "", (), None, 2) for n in (1, 2, 3)]
         self.assertEqual(pool.submit_sequence(items, me, 0), [None, None, None])
         self.wait_for(lambda: started)
         second = next(r["id"] for r in self.runs.recent(me) if r["issue_key"] == "MAR-2")
@@ -509,6 +509,31 @@ class SequenceTest(QueueEnv):
 
 
 class StopAndPauseTest(QueueEnv):
+    def test_stop_queued_ends_every_queued_run_at_once_and_none_in_progress(self):
+        me, sara = self.developer(), self.developer("acc-sara")
+        started, release = [], threading.Event()
+        pool = self.pool(fake_process_factory(started, block=release))
+        for uid in (me, sara):
+            self.users.set_limits(uid, Limits(max_parallel_runs=1))
+            self.assertIsNone(pool.submit(self.market, ["MAR-1" if uid == me else "MAR-90"], uid))
+        self.wait_for(lambda: len(started) == 2)
+        self.assertIsNone(pool.submit(self.market, ["MAR-91"], sara))
+        for n in range(2, 6):
+            self.assertIsNone(pool.submit(self.market, [f"MAR-{n}"], me))
+        pool.submit_sequence([(self.market, [f"MAR-{n}"], "", (), None, 2) for n in (6, 7, 8)], me, 0.01)
+        self.assertEqual(self.runs.search(me, RunFilter()).queued, 7)
+        self.assertEqual(pool.stop_queued(me), 7)
+        status = lambda: {r["issue_key"]: r["status"] for r in reversed(self.runs.recent(me))}  # the latest of each
+        # They end while the one in progress still has the developer's only slot.
+        self.wait_for(lambda: list(status().values()).count("stopped") == 7)
+        self.assertEqual(status()["MAR-1"], "running")
+        self.assertEqual(pool.stop_queued(me), 0)
+        self.assertIsNone(pool.submit(self.market, ["MAR-2"], me))  # it can be run again, and still waits its turn
+        self.assertEqual(self.runs.recent(sara)[0]["status"], "queued")  # never another developer's
+        release.set()
+        self.wait_for(lambda: status()["MAR-1"] == status()["MAR-2"] == self.runs.recent(sara)[0]["status"] == "done")
+        self.assertEqual(sorted(keys[0] for _, keys in started), ["MAR-1", "MAR-2", "MAR-90", "MAR-91"])
+
     def test_stop_runs_stops_a_run_in_progress(self):
         me = self.developer()
         started = []

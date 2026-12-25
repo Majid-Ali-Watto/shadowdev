@@ -30,7 +30,8 @@ class OverviewService:
 
     def _claude(self, user: User, now: float) -> list[ClaudeUsage]:
         usage = claude_limits.USAGE
-        return [ClaudeUsage(c.label, usage.windows(key, now), usage.held(key, now) is not None)
+        return [ClaudeUsage(c.label, usage.windows(key, now), claude_limits.held(key, now) is not None,
+                            *claude_limits.SPEND.today(key, now))
                 for c in user.claude_accounts if (key := str(claude_config_dir(self.cfg, c)))]
 
     def _held(self, user: User, now: float) -> list[Held]:

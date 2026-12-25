@@ -22,7 +22,7 @@ from .run_queue import RunQueue
 log = logging.getLogger("shadowdev")
 
 OVERLAP_MINUTES = 2  # each poll looks a little further back than the last one, so nothing slips between
-MAX_ISSUES = 50  # per project and poll
+MAX_ISSUES = 200  # per project and poll
 TICK_SECONDS = 60  # how often it looks for developers' projects due a poll
 
 
@@ -92,6 +92,9 @@ class Poller:
                f'AND (updated >= "-{minutes}m"{sprint}) ORDER BY updated ASC')
         jira = jira_client(self.oauth, self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
         issues = jira.search(jql, ["*navigable"], MAX_ISSUES)  # its sprint field's ID differs per site
+        if len(issues) == MAX_ISSUES:
+            log.warning("polling %s for %s: more than %d issues match; the most recently updated are left out", project.name,
+                        user.display_name, MAX_ISSUES)
         queued = 0
         for issue in issues:
             key, fields = issue.get("key") or "", issue.get("fields") or {}

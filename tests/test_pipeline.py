@@ -1771,6 +1771,28 @@ Thanks"""))
         (workflows / "odd\tname.yml").write_text("on: push\n")  # git quotes such a name in its plain output
         self.assertIn("CI configuration", self.guard(clone))
 
+    def test_files_that_run_by_themselves_or_say_who_reviews_never_ship(self):
+        _, clone = self.clone_app()
+
+        def problem(name):
+            path = clone.path / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x\n")
+            try:
+                return self.guard(clone) or ""
+            finally:
+                path.unlink()
+
+        for name in (".github/CODEOWNERS", "CODEOWNERS", ".github/dependabot.yml", ".gitlab-ci.yml", "Jenkinsfile",
+                     "ci/Jenkinsfile.release", ".circleci/config.yml", "azure-pipelines.yml", ".GitHub/Workflows/ci.yml"):
+            self.assertIn(f"CI configuration ({name})", problem(name))
+        for name in (".husky/pre-commit", "web/.husky/pre-push", ".claude/settings.json", ".claude/hooks/run.sh", ".mcp.json",
+                     ".vscode/tasks.json", ".pre-commit-config.yaml", "lefthook.yml"):
+            self.assertIn(f"runs by itself on a developer's machine ({name})", problem(name))
+        for name in (".github/pull_request_template.md", ".claude/skills/a/SKILL.md", ".vscode/settings.json", "src/jenkinsfile_parser.py",
+                     "docs/azure-pipelines.md", "src/husky/index.js"):
+            self.assertEqual(problem(name), "", name)
+
     def test_a_change_that_adds_a_credential_never_ships(self):
         _, clone = self.clone_app()
         token = "ghp_" + "a1B2" * 9
@@ -1783,6 +1805,27 @@ Thanks"""))
             self.assertIn("looks like a credential", problem or "", leak)
             self.assertIn("config.py", problem)
             self.assertNotIn(token, problem)  # never repeated where it would be posted
+
+    def test_a_credential_is_found_behind_any_character_and_in_any_encoding(self):
+        _, clone = self.clone_app()
+        line = "TOKEN = 'ghp_" + "a1B2" * 9 + "'\n"
+        for name, content in (("form feed", b"x\x0c" + line.encode()), ("carriage return", b"x\r" + line.encode()),
+                              ("binary", b"\x00\x01\n" + line.encode()), ("latin-1", b"caf\xe9 " + line.encode()),
+                              ("utf-16", line.encode("utf-16"))):
+            (clone.path / "config.txt").write_bytes(content)
+            self.assertIn("looks like a credential", self.guard(clone) or "", name)
+
+    def test_a_file_that_is_not_utf8_can_be_changed_and_restored(self):
+        _, clone = self.clone_app()
+        index, before = self.tmp / "index", gitops.snapshot(clone, self.tmp / "index")
+        (clone.path / "legacy.txt").write_bytes("café\n".encode("latin-1"))
+        odd = Path(os.fsdecode(os.fsencode(clone.path) + b"/caf\xe9.txt"))
+        odd.write_text("x\n")
+        self.assertIsNone(self.guard(clone))
+        c = verify.Checkout("PROJ-1", self.project.repos[0], "main", gitops.head(clone), clone)
+        self.assertIn("+caf\ufffd", verify.change_diff(c, self.tmp / "scratch"))
+        gitops.restore(clone, before, index)
+        self.assertEqual((odd.exists(), gitops.git(clone, "status", "--porcelain")), (False, ""))
 
     def test_what_a_merge_brings_in_from_the_base_is_not_the_changes(self):
         _, clone = self.clone_app()

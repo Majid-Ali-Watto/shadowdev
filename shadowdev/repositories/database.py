@@ -18,7 +18,7 @@ COPY_DAYS = 7  # how long copies of the database are kept: backups, and the one 
 # Every column encrypted with the key: (table, column).
 ENCRYPTED = (("jira_accounts", "access_token"), ("jira_accounts", "refresh_token"), ("github_accounts", "token"),
              ("claude_accounts", "token"), ("slack_accounts", "token"), ("projects", "webhook_secret"))
-VERSION = 28  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
+VERSION = 29  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (
@@ -72,7 +72,14 @@ CREATE TABLE IF NOT EXISTS claude_accounts (
     token      BLOB NOT NULL,
     config_key TEXT NOT NULL UNIQUE,  -- its Claude config dir: data/claude/<config_key>
     lost       INTEGER NOT NULL DEFAULT 0,  -- Claude kept refusing the token (clients/refusals.py)
+    daily_cap  REAL NOT NULL DEFAULT 0,  -- US dollars a day after which no new run starts on it; 0: none
     UNIQUE (user_id, label)
+);
+CREATE TABLE IF NOT EXISTS claude_spend (  -- what its requests cost each day, as Claude reports it
+    claude_account_id INTEGER NOT NULL REFERENCES claude_accounts ON DELETE CASCADE,
+    day               TEXT NOT NULL,  -- 2026-12-25, the server's
+    cost              REAL NOT NULL,  -- US dollars
+    PRIMARY KEY (claude_account_id, day)
 );
 CREATE TABLE IF NOT EXISTS slack_accounts (
     user_id       INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE,
@@ -320,6 +327,7 @@ ADDED_COLUMNS = (
     ("github_accounts", "lost", "INTEGER NOT NULL DEFAULT 0"), ("github_accounts", "warned", "REAL NOT NULL DEFAULT 0"),
     ("claude_accounts", "lost", "INTEGER NOT NULL DEFAULT 0"), ("slack_accounts", "lost", "INTEGER NOT NULL DEFAULT 0"),  # 26
     ("mcp_tokens", "expires", "REAL NOT NULL DEFAULT 0"),  # 28 (0: no expiry, as tokens made before it)
+    ("claude_accounts", "daily_cap", "REAL NOT NULL DEFAULT 0"),  # 29
 )
 # What schema 18 used when nothing was stored, written down by the upgrade to 19 (whose defaults
 # fit any team): the status rules of a project that never set them, and the statuses that start by

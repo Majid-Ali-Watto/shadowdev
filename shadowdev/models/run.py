@@ -10,6 +10,7 @@ RETRYABLE = ("failed", "stopped")  # a run that ended in one of these can be que
 # The status filter: its value, label, and the statuses it shows.
 STATUSES = {
     "active": ("Queued or running", ACTIVE),
+    "needs": ("Needs you", ("question", "failed")),
     "question": ("Asking you", ("question",)),
     "waiting": ("Waiting for the reporter", ("waiting",)),
     "done": ("Done", ("done",)),
@@ -68,6 +69,7 @@ class RunPage:
     total: int  # how many runs the filter finds
     filter: RunFilter  # its page is within the pages there are
     projects: list[str] = field(default_factory=list)  # the projects of all the developer's runs, to filter by
+    queued: int = 0  # how many of all the developer's runs are queued
 
     @property
     def pages(self) -> int:

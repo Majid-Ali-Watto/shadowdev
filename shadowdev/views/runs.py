@@ -87,7 +87,7 @@ def recent_panel(runs: RunPage, csrf: str) -> str:
     hidden = csrf_field(csrf)
     return f"""<section class="card">
   <div class="card-head"><h3>Recent runs</h3>
-    <form method="post" action="/runs/delete" id="delete-runs"{confirm("Delete the selected runs?", "They are removed from Recent runs, with their logs; queued and running ones are stopped first. Their tickets and pull requests are not touched.", "Delete runs")}>{hidden}
+    <form method="post" action="/runs/delete" id="delete-runs"{confirm("Delete the selected runs?", "They are removed from Recent runs, with their logs; queued and running ones can't be selected: stop them first. Their tickets and pull requests are not touched.", "Delete runs")}>{hidden}
       <button class="danger small" id="delete-selected" disabled>Delete selected</button></form></div>
   {_filters(runs)}
   <p class="sr-only" id="runs-status" role="status"></p>
@@ -97,7 +97,7 @@ def recent_panel(runs: RunPage, csrf: str) -> str:
 
 def _repo_pick(joined: list[Project], answering) -> str:
     """A checkbox per repo, per project (static/runs.js shows the picked project's): the repos the runs
-    may change. A project's only repo is ticked; so are those of the run being answered."""
+    may change; with none ticked, Claude decides. A project's only repo is ticked; so are those of the run being answered."""
     again = (answering["project_id"], set(filter(None, answering["repos"].split(",")))) if answering else None
     groups = []
     for p in joined:
@@ -109,8 +109,8 @@ def _repo_pick(joined: list[Project], answering) -> str:
             '</span></label>' for r in p.repos)
         head = f'<div class="sub-head">{esc(p.name)}</div>' if len(joined) > 1 else ""
         groups.append(f'<div data-project="{esc(p.id)}">{head}<div class="choices repos">{boxes}</div></div>')
-    return f"""<div class="field" id="run-repos"><span class="label">Repos to change<span class="sub">If the fix needs
-  more, you are asked in Slack first</span></span>{"".join(groups)}</div>"""
+    return f"""<div class="field" id="run-repos"><span class="label">Repos to change<span class="sub">Tick none and Claude
+  decides. If a fix needs more than the ones you ticked, you are asked first.</span></span>{"".join(groups)}</div>"""
 
 
 SEARCH_ICON = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
@@ -151,9 +151,18 @@ def run_results(runs: RunPage, csrf: str) -> str:
     first = (f.page - 1) * PAGE_SIZE + 1
     found = (f"{first}–{first + len(runs.rows) - 1} of {plural(runs.total, 'run')}" if runs.total
              else "No runs match" if _filtered(runs) else "No runs")
-    return f"""{_chips(runs)}<div class="results-bar"><p class="summary muted" data-query="{esc(f.query())}">{found}</p>{_pager(runs)}</div>
+    return f"""{_chips(runs)}<div class="results-bar"><p class="summary muted" data-query="{esc(f.query())}">{found}</p>{_stop_queued(runs.queued, csrf)}{_pager(runs)}</div>
   <div class="table"><table><thead><tr><th class="pick"><input type="checkbox" id="pick-all" aria-label="Select all finished runs"></th><th>Issue</th><th>Project</th><th>Status</th><th>Details</th><th>Updated</th></tr></thead>
   <tbody id="runs">{_rows(runs, csrf)}</tbody></table></div>"""
+
+
+def _stop_queued(queued: int, csrf: str) -> str:
+    if queued < 2:  # a single one has its own Stop
+        return ""
+    ask = confirm(f"Stop all {queued} queued runs?", "None of them starts, and their tickets are left as they were. Runs in "
+                  "progress go on.", "Stop queued runs")
+    return (f'<form method="post" action="/runs/stop-queued"{ask}>{csrf_field(csrf)}'
+            f'<button class="danger small">Stop all queued ({queued})</button></form>')
 
 
 def _chips(runs: RunPage) -> str:

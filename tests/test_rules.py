@@ -1,7 +1,9 @@
 import dataclasses
 import unittest
+from unittest import mock
 
 from shadowdev.automation import rules
+from shadowdev.clients.jira import Jira
 from shadowdev.models.issue import Issue
 from shadowdev.models.project import Project, Repo
 
@@ -38,9 +40,7 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(rules.chosen_repos(repos, ["documents", "fe", "other"]), ("fe", "documents"))  # in the project's order
         self.assertEqual(rules.chosen_repos(repos, ["fe", "auth", "notification", "documents"]), ())  # all: Claude decides
         self.assertEqual(rules.chosen_repos(repos_of("app"), []), ())  # a project's only repo needs no choosing
-        for chosen in ([], ["other"]):
-            with self.assertRaisesRegex(ValueError, "choose the repos to change: fe, auth, notification, documents"):
-                rules.chosen_repos(repos, chosen)
+        self.assertEqual(rules.chosen_repos(repos, []), ())  # none: Claude decides too
 
     def test_issues_left_out_of_a_range(self):
         ten = [f"MAR-{n}" for n in range(1, 11)]
@@ -153,6 +153,17 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(rules.fix_version([{"name": "1.9.0"}, {"name": "1.10.0"}], "highest"), "1.10.0")
         self.assertEqual(rules.fix_version([{"name": "1.10.0"}, {"name": "1.9.0"}]), "1.9.0")
         self.assertIsNone(rules.fix_version([{"name": "Backlog"}, {"name": "1.0", "released": True}]))
+
+    def test_an_issue_read_from_jira_has_its_priority(self):
+        issue = {"summary": "s", "priority": {"name": "Highest"}}
+
+        def answer(method, path):  # as Jira does: only the fields asked for
+            asked = path.partition("fields=")[2].split(",")
+            return {"fields": {k: v for k, v in issue.items() if k in asked}}
+
+        jira = Jira("https://api.example/ex/jira/c", lambda: "tok")
+        with mock.patch.object(jira, "_request", answer):
+            self.assertEqual(rules.urgency(jira.get_issue("MAR-1")["fields"]), rules.urgency(issue))
 
     def test_urgency_by_jira_priority(self):
         urgency = lambda name: rules.urgency({"priority": {"name": name}} if name else {})

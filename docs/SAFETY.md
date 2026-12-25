@@ -40,20 +40,25 @@ test commands (code Claude wrote) and Claude. It is an allowlist:
   not the server's. Where systemd can't give a scope (Docker, a server without a user manager) the
   server says so once at startup and commands run without those caps; `prlimit --nproc` is not used,
   since it counts per user and would count the server's own threads
-- the network stays open (npm, uv, Redis on localhost). With nothing else visible, a run can only
-  send out the code of repos its developer can read anyway. Open means the network of whatever
-  runs the server: run directly on a desktop, commands can reach its `localhost` services and its
-  session's abstract sockets (the X server, D-Bus), which `/run` being empty does not hide. So on a
-  desktop it runs in Docker (INSTALL.md, step 1), where they have the container's network; a server
-  run directly should have nothing on `localhost` a run must not reach
+- the machine's logs, mail, backups, crash dumps, other drives and other users' homes are empty
+  (`sandbox.HIDDEN`): an administrator's account can read them, and a command could send them out
+- the internet stays open (npm, uv), and so does your local network. With nothing else visible, a run can
+  only send out the code of repos its developer can read anyway
+- with `pasta` installed (the `passt` package), a command has a network of its own: this machine's
+  `localhost` services, ShadowDev among them, and the desktop session's abstract sockets (the X server,
+  D-Bus) are out of reach, except the ports in `SANDBOX_HOST_PORTS` (e.g. `5432,6379` for tests that use a
+  database here; `all` turns this off). Without it the server warns at startup, and commands can reach
+  them: install it, or run ShadowDev in Docker (INSTALL.md, step 1), where they have the container's network
 
 **What is pushed** passes one more check, in every flow that pushes (a run, review fixes, CI
-fixes, merges), whatever the tests say: a change that edits CI configuration (`.github/workflows/`,
-`.github/actions/`) or adds what looks like a credential (a GitHub, Slack, Atlassian, AWS, Google,
+fixes, merges), whatever the tests say: a change that edits CI configuration (GitHub workflows and
+actions, Dependabot, GitLab CI, Jenkins, CircleCI, Azure, Bitbucket, …), `CODEOWNERS`, or files a tool runs
+by itself on the machine of whoever checks it out (`.husky/`, pre-commit and lefthook hooks, `.claude/`
+settings and hooks, `.mcp.json`, `.vscode/tasks.json`), or adds what looks like a credential (a GitHub, Slack, Atlassian, AWS, Google,
 Stripe or Claude token, a private key) is sent back to Claude to undo, and never pushed if it stays.
 CI runs its configuration with the repository's secrets, so a workflow written from an issue, a
-review comment or CI output could hand them to whoever wrote that; changing CI is left to the
-developer. Only what the run changed counts, not what a merge brings in from the base.
+review comment or CI output could hand them to whoever wrote that; changing any of these is left to
+the developer. Only what the run changed counts, not what a merge brings in from the base.
 
 **A run's own review** (*Review my change first*, *Match changes across repos*) is read-only: a
 session of its own with the read tools only, given the change's diff as hostile text like the
@@ -94,7 +99,8 @@ tracked by a hash of the token, never the token itself.
 needs (shallow), with the developer's own token, so a developer can only work on repos they can
 read. When the run ends (PR opened, tests failing, or a crash) its clones, their git dirs, baseline
 copies, test reports and Claude's transcript (which holds the code Claude read) are deleted. Only
-results remain: Jira comments, PRs, the run list. A dry run keeps its change for inspection until the
+results remain: Jira comments, PRs, the run list. What a power loss or a killed server left is deleted when
+the server starts again, and a command it left running ends at its time limit. A dry run keeps its change for inspection until the
 next one.
 
 **The web page** uses Jira sign-in (OAuth with a one-time `state`), HttpOnly SameSite=Lax session
@@ -106,7 +112,8 @@ a page refused one asks every few seconds instead). Connecting another Jira acco
 state says what it is for, so another site can't attach an account to yours; an Atlassian account
 belongs to one ShadowDev account. Only sites in `JIRA_SITES` can sign in. Tokens are never shown
 back. A developer can queue only issues assigned to them (to the Jira account they joined that
-project with), and at most 10 runs of one project queued or running at a time.
+project with), and at most 10 runs of one project queued or running at a time
+(assignments that start by themselves don't count: they wait in the queue, however many).
 
 **Projects** are visible only to developers who can reach their Jira site, and editable only by
 their owner, whose GitHub account must be able to push to every repo: the setup/test commands run

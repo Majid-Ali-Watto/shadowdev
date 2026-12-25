@@ -39,6 +39,23 @@ class LimitsTest(Env):
         join(self.users, me, side, ME_HOME)
         self.assertIsNone(pool.submit(side, ["MAR-1"], me))  # nor are their other projects
 
+    def test_assignments_that_start_by_themselves_wait_in_the_queue_however_many(self):
+        # Refused, one would never run: no poll or webhook brings it again.
+        me = self.developer()
+        pool = RunQueue(self.cfg, self.users, self.projects, self.runs, mock.Mock())  # not started: all stay queued
+        for n in range(1, 16):
+            self.assertIsNone(pool.submit(self.market, [f"MAR-{n}"], me, automatic=True))
+        self.assertEqual({r["status"] for r in self.runs.recent(me)}, {"queued"})
+        for n in range(16, 26):  # nor do they take the place of what the developer starts
+            self.assertIsNone(pool.submit(self.market, [f"MAR-{n}"], me))
+        self.assertIn("you already have 10 runs", pool.submit(self.market, ["MAR-26"], me))
+        self.assertIsNone(pool.submit(self.market, ["MAR-26"], me, automatic=True))
+        # All of them are queued again after a restart.
+        again = RunQueue(self.cfg, self.users, self.projects, self.runs, mock.Mock(), workers=0)
+        again.start()
+        self.assertEqual(again.load(), (0, 26))
+        self.assertEqual({r["status"] for r in self.runs.recent(me)}, {"queued"})
+
     def test_an_issue_whose_run_could_not_be_recorded_can_be_queued_again(self):
         me = self.developer()
         pool = RunQueue(self.cfg, self.users, self.projects, self.runs, mock.Mock())  # not started: all stay queued
@@ -197,8 +214,9 @@ class SettingsWebTest(WebTest):
         self.assertIn('name="max_parallel_runs" value="5"', page)  # the defaults until changed
         self.assertIn('name="github_poll_minutes" value="1"', page)
         self.assertNotIn("sec<", page)  # every time is in minutes
-        form = {"csrf": csrf, "jira_polling": "on", "jira_poll_minutes": "5", "github_poll_minutes": "0.5", "slack_poll_minutes": "1.5",
-                "review_quiet_minutes": "1", "claude_timeout_minutes": "45", "command_timeout_minutes": "20",
+        form = {"csrf": csrf, "jira_polling": "on", "desktop_notifications": "on", "jira_poll_minutes": "5",
+                "github_poll_minutes": "0.5", "slack_poll_minutes": "1.5", "review_quiet_minutes": "1",
+                "claude_timeout_minutes": "45", "command_timeout_minutes": "20",
                 "max_parallel_runs": "2", "max_fix_attempts": "4", "token_retries": "5", "token_retry_minutes": "30"}
         self.assertEqual(self.request("POST", "/limits", form)[1], "/?ok=limits")
         self.assertEqual(self.me().limits, Limits(

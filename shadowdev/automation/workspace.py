@@ -8,6 +8,7 @@ regression worktrees, test reports, the scratch index) and the git dirs of the c
 workspace (see gitops.gitdirs_of). All are deleted when the run ends, however it ends."""
 import logging
 import os
+import re
 import shutil
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -56,6 +57,28 @@ def remove_code(workspace: Path, scratch: Path, gits: Path, claude_dirs: list[Pa
     delete_tree(gits)
     for claude_dir in claude_dirs:
         forget_claude_sessions(claude_dir, workspace)
+
+
+# A run's folder in worktree_root: <project id>-<name>, its scratch (.shadowdev) or git dirs (.git). A dry run's
+# (<KEY>-0, dryrun.py) is kept for its developer to look at.
+RUN_FOLDER_RE = re.compile(r"\d+-(?!.+-0(?:\.shadowdev|\.git)?$).+")
+
+
+def sweep(cfg: Config) -> int:
+    """At startup, before any run: delete what runs cut off by a crash or a power loss left, with their
+    Claude transcripts. Returns how many folders were deleted. Only for the one server of these folders."""
+    if not cfg.worktree_root.is_dir():
+        return 0
+    left = [p for p in sorted(cfg.worktree_root.iterdir()) if RUN_FOLDER_RE.fullmatch(p.name) and p.is_dir() and not p.is_symlink()]
+    claude_dirs = [d for d in (cfg.data_dir / "claude").glob("*") if d.is_dir()] if left else []
+    for name in {p.name.removesuffix(".shadowdev").removesuffix(".git") for p in left}:
+        for claude_dir in claude_dirs:
+            forget_claude_sessions(claude_dir, cfg.worktree_root / name)
+    for path in left:
+        delete_tree(path)
+    if left:
+        log.info("deleted %d folder(s) left by runs that were cut off", len(left))
+    return len(left)
 
 
 @contextmanager

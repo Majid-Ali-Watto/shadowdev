@@ -43,8 +43,21 @@
     p.setAttribute("role", "alert");
     p.dataset.appError = "";
     p.textContent = text;
-    main.prepend(p);
+    (main.querySelector(".content") || main).prepend(p);
     p.scrollIntoView({ block: "nearest" });
+  };
+  // What is shown can't be kept up to date (static/runs.js): said at the top until it can again ("").
+  window.ShadowDev.stale = text => {
+    let p = main.querySelector("[data-stale]");
+    if (!text) return p?.remove();
+    if (!p) {
+      p = document.createElement("p");
+      p.className = "alert error";
+      p.setAttribute("role", "alert");
+      p.dataset.stale = "";
+      (main.querySelector(".content") || main).prepend(p);
+    }
+    if (p.textContent !== text) p.textContent = text;
   };
   const failure = status => ({
     401: "You were signed out. Reload the page to sign in again.",

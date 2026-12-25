@@ -2,12 +2,15 @@
 reports them with every request (`rate_limit_event`). A run that would be cut off by a limit is
 not started, and one that is cut off waits for the reset and goes on in the same conversation,
 so no work is done twice. Kept in memory, per Claude account (its config dir); an account that
-reports no windows (a Console API key) is never held."""
+reports no windows (a Console API key) is never held.
+
+A developer may also cap what an account spends a day (Spend): no new run starts on it after that, until midnight."""
 import logging
 import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .cancel import CancelToken
 
@@ -139,7 +142,50 @@ class Usage:
                 account.share = max(account.share, week[0] - started)
 
 
+class Spend:
+    """What each Claude account (by its config dir, as in Usage) spent today, against the developer's daily
+    cap on it. Kept in the store build_app gives it (repositories/spend.py); without one nothing is capped."""
+
+    def __init__(self):
+        self._store = None
+
+    def use(self, store) -> None:
+        self._store = store
+
+    def add(self, key: str, cost, now: float) -> None:
+        """`cost`: what Claude reported for one request, in US dollars."""
+        if self._store and isinstance(cost, int | float) and cost > 0:
+            try:
+                self._store.add(Path(key).name, _day(now), cost)
+            except Exception:  # its work is done: it is not lost over this
+                log.exception("could not record what a Claude request cost")
+
+    def today(self, key: str, now: float) -> tuple[float, float]:
+        """(spent today, the daily cap: 0 for none), in US dollars."""
+        return self._store.on(Path(key).name, _day(now)) if self._store else (0.0, 0.0)
+
+    def held(self, key: str, now: float) -> tuple[float, str] | None:
+        spent, cap = self.today(key, now)
+        if not cap or spent < cap:
+            return None
+        t = time.localtime(now)
+        midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+        return midnight, f"${spent:,.2f} of its ${cap:,.2f} daily cap is spent on this Claude account"
+
+
+def _day(now: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(now))
+
+
 USAGE = Usage()
+SPEND = Spend()
+
+
+def held(key: str, now: float) -> tuple[float, str] | None:
+    """(until when, why) no new run starts on the account: its daily cap, or Claude's own limits."""
+    return SPEND.held(key, now) or USAGE.held(key, now)
+
+
 _run = threading.local()  # the run of this thread: how it says what it waits for
 
 
@@ -187,12 +233,12 @@ def admit(keys: list[str], cancel: CancelToken, label: str) -> tuple[str, float 
     try:
         while True:
             for key in keys:
-                held = USAGE.admit(key, time.time())
-                if not isinstance(held, tuple):
-                    return key, held
-            held = USAGE.held(keys[0], time.time()) or held  # why its own account holds it
+                refusal = SPEND.held(key, time.time()) or USAGE.admit(key, time.time())
+                if not isinstance(refusal, tuple):
+                    return key, refusal
+            refusal = held(keys[0], time.time()) or refusal  # why its own account holds it
             others = " (your other Claude accounts are at their limits too)" if len(keys) > 1 else ""
-            message = f"not started yet: {held[1]}; it resets at {when(held[0])}{others}"
+            message = f"not started yet: {refusal[1]}; it resets at {when(refusal[0])}{others}"
             if message != told:
                 log.info("%s: %s", label, message)
                 tell(message)

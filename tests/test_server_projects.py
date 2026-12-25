@@ -310,8 +310,9 @@ class ProjectsWebTest(WebTest):
         # What to change, and one review request for all: as chosen on the form.
         page = self.request("GET", "/")[2]
         self.assertIn(f'<input type="checkbox" name="repos" value="{market.id}:services">', page)
-        self.assertIn("marketplace: choose the repos to change: fe, services.",
-                      self.request("POST", "/run", {"csrf": csrf, "issue_keys": "MARS-1"})[2])
+        self.assertIn('Repos to change<span class="sub">Tick none and Claude', page)
+        self.request("POST", "/run", {"csrf": csrf, "issue_keys": "MARS-1"})
+        self.assertEqual(self.options[-1]["repos"], ())  # Claude decides
         self.assertIn('<option value="one" selected>One message for all issues</option>', page)
         self.options.clear()
         self.request("POST", "/run", {"csrf": csrf, "issue_keys": "MARS-1 MARS-2", "repos": [f"{market.id}:fe"], "message": "one"})

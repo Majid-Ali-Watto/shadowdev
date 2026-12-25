@@ -23,6 +23,7 @@ from .errors import UserError
 from .run_queue import RunQueue
 
 MAX_ACCOUNTS = 10  # of each kind, per developer
+CAP_RE = re.compile(r"[0-9]{1,5}(\.[0-9]{1,2})?")  # US dollars
 ID_RE = re.compile(r"[0-9]{1,18}")
 
 
@@ -144,8 +145,25 @@ class AccountService:
     def claude_usage(self, user: User) -> dict[int, tuple[str, bool]]:
         """Per Claude account of the developer: (its usage limits in words, "" when not known yet;
         whether it is at a limit, so no run starts on it)."""
-        now = time.time()
-        return {c.id: claude_limits.USAGE.state(str(claude_config_dir(self.cfg, c)), now) for c in user.claude_accounts}
+        now, found = time.time(), {}
+        for c in user.claude_accounts:
+            key = str(claude_config_dir(self.cfg, c))
+            text, held = claude_limits.USAGE.state(key, now)
+            spent, cap = claude_limits.SPEND.today(key, now)
+            today = f"${spent:,.2f} spent today" + (f" of its ${cap:,.2f} daily cap" if cap else "") if spent or cap else ""
+            found[c.id] = (". ".join(filter(None, [text, today])), held or claude_limits.SPEND.held(key, now) is not None)
+        return found
+
+    def set_claude_cap(self, user: User, claude_account_id: str, dollars: str) -> None:
+        """What the account may spend a day before no new run starts on it; "" or 0 for no cap."""
+        account, text = user.claude(form_id(claude_account_id)), dollars.strip()
+        if not account:
+            raise UserError("That Claude account is not connected.")
+        if text and not CAP_RE.fullmatch(text):
+            raise UserError("The daily cap must be US dollars, like 10 or 7.50. Leave it empty for none.")
+        cap = float(text or 0)
+        self.users.set_claude_cap(account.id, cap)
+        self.users.record(user.id, "Changed a Claude daily cap", f"{account.label}: {f'${cap:,.2f}' if cap else 'none'}")
 
     def remove_claude(self, user: User, claude_account_id: str) -> None:
         account = user.claude(form_id(claude_account_id))

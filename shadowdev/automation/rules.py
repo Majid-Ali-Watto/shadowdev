@@ -152,12 +152,9 @@ def assignee(fields: dict) -> str | None:
 
 def chosen_repos(repos: Sequence[Repo], chosen: Sequence[str]) -> tuple[str, ...]:
     """The names of the repos a run started by hand may change, of the `chosen` names: () when any
-    (Claude decides), as for a project of one repo or with all of them chosen. Raises ValueError
-    when none of the project's repos is chosen."""
+    (Claude decides): with none or all of them chosen, or a project of one repo."""
     names = [r.name for r in repos]
     picked = tuple(n for n in names if n in chosen)
-    if len(names) > 1 and not picked:
-        raise ValueError(f"choose the repos to change: {', '.join(names)}")
     return () if len(picked) == len(names) or len(names) == 1 else picked
 
 

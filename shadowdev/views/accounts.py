@@ -81,14 +81,25 @@ def _claude_card(user: User, hidden: str, usage: dict[int, tuple[str, bool]]) ->
         flag = '<span class="tag warn">at its limit</span> ' if held else ""
         return f'<small class="usage">{flag}{esc(text)}</small>'
 
+    def cap(account) -> str:
+        return (f'<form method="post" action="/claude/cap" class="cap">{hidden}'
+                f'<input type="hidden" name="claude_account_id" value="{esc(account.id)}">'
+                f'<label for="cap-{esc(account.id)}">Daily cap</label><div class="unit-input"><span aria-hidden="true">$</span>'
+                f'<input type="number" id="cap-{esc(account.id)}" name="dollars" min="0" max="99999" step="0.01" placeholder="none" '
+                f'value="{f"{account.daily_cap:g}" if account.daily_cap else ""}" inputmode="decimal" '
+                f'aria-label="Daily cap of {esc(account.label)}, in US dollars"></div>'
+                '<button class="secondary small">Save</button></form>')
+
     items = "".join(
-        f'<li><span>{esc(c.label)}{_warning("token was refused: save a new one") if c.lost else ""}{used(c.id)}</span>'
+        f'<li><span>{esc(c.label)}{_warning("token was refused: save a new one") if c.lost else ""}{used(c.id)}{cap(c)}</span>'
         f'{remove_form("/claude/remove", "claude_account_id", c.id, hidden, c.label, REMOVING.format("Claude"))}</li>'
         for c in user.claude_accounts)
     count = len(user.claude_accounts)
     return f"""<section class="card">
   {card_head(3, "Claude", bool(count), _count_tag(count))}
   <ul class="items">{items}</ul>
+  {'<p class="hint">Once an account has spent its <b>daily cap</b>, no new run starts on it until midnight; a run in progress '
+   'finishes. Dollars are as Claude counts them: its API price, also for a subscription.</p>' if count else ""}
   <form method="post" action="/claude">{hidden}
 <div class="grid">
   <label>Label <input name="claude_label" placeholder="e.g. personal (default: Claude)" autocomplete="off" maxlength="40"></label>

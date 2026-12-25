@@ -23,6 +23,7 @@ class FairQueue:
         self._order = itertools.count()
         self._lanes: dict[int, deque[int]] = {}  # developer -> their projects with waiting jobs, in turn
         self._turn: deque[int] = deque()  # developers with waiting jobs, whose turn is next first
+        self._express: deque[tuple[int, int, object]] = deque()  # handed out next, whatever the limits: expedite()
         self._running: Counter = Counter()  # developer, and (developer, project) -> jobs handed out and not done
         self._limit = limit
         self._lane = lane
@@ -38,6 +39,24 @@ class FairQueue:
                 self._lanes[user_id].append(project_id)
             bisect.insort(self._jobs[user_id, project_id], (-urgency, next(self._order), job))  # orders never tie
             self._ready.notify()
+
+    def expedite(self, run_ids: set[int]) -> None:
+        """The waiting jobs of these runs are handed out next, whatever the limits: they were stopped, and
+        a worker only has to end them."""
+        with self._ready:
+            for (user_id, project_id), jobs in list(self._jobs.items()):
+                found = [entry for entry in jobs if entry[2].run_id in run_ids]
+                if not found:
+                    continue
+                self._express.extend((user_id, project_id, entry[2]) for entry in found)
+                jobs[:] = [entry for entry in jobs if entry[2].run_id not in run_ids]
+                if not jobs:
+                    del self._jobs[user_id, project_id]
+                    self._lanes[user_id].remove(project_id)
+                    if not self._lanes[user_id]:
+                        del self._lanes[user_id]
+                        self._turn.remove(user_id)
+            self._ready.notify_all()
 
     def _pick(self) -> tuple[int, int] | None:
         """The developer whose turn it is and who has room, and their project to run next."""
@@ -55,8 +74,13 @@ class FairQueue:
 
     def get(self):
         with self._ready:
-            while (picked := self._pick()) is None:
+            while not self._express and (picked := self._pick()) is None:
                 self._ready.wait()
+            if self._express:
+                user_id, project_id, job = self._express.popleft()
+                self._running[user_id] += 1  # as done() takes it off again
+                self._running[user_id, project_id] += 1
+                return job
             user_id, project_id = picked
             jobs, lanes = self._jobs[picked], self._lanes[user_id]
             job = jobs.pop(0)[2]

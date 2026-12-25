@@ -1,14 +1,20 @@
 """The sandbox's own rules: package caches per project, the git dirs it mounts, the resource caps (through
 systemd when it can give a scope, and nothing when it can't), tmpfs sizes where bwrap has them, and that
 every caller passes the config (a sandbox is never skipped for lack of one)."""
+import dataclasses
+import http.server
+import os
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from shadowdev import config as settings
 from shadowdev.automation import agent, gitops, sandbox, verify
+from shadowdev.automation.cancel import Cancelled, CancelToken
 from tests.helpers import make_cfg
 
 
@@ -72,6 +78,92 @@ class CachesTest(unittest.TestCase):
         self.assertEqual(sandbox.git_mounts(self.cfg.worktree_root / "9-PROJ-1"), [])
 
 
+class MachineTest(unittest.TestCase):
+    """What of the machine a command can see and reach."""
+
+    def setUp(self):
+        self.cfg = make_cfg(Path(tempfile.mkdtemp()))
+        self.app = self.cfg.worktree_root / "1-PROJ-1" / "app"
+        self.app.mkdir(parents=True)
+
+    def run_in(self, command, **overrides):
+        return verify.run_command(self.app, command, dataclasses.replace(self.cfg, **overrides), "test command")[1].strip()
+
+    def service(self) -> int:
+        """Something that listens on this machine's localhost, like a dev database."""
+        server = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    CONNECT = ("python3 -c 'import socket,sys\ntry: socket.create_connection((\"127.0.0.1\", {}), 5); print(\"reached\")\n"
+               "except OSError: print(\"refused\")'")
+
+    def test_logs_mail_other_drives_and_other_homes_are_empty(self):
+        for own_network in (False, True):
+            if own_network and not sandbox._pasta_works():
+                continue
+            with mock.patch.object(sandbox, "_pasta_works", return_value=own_network):
+                self.assertEqual(self.run_in("ls -A /var/log /var/backups /mnt /media /root 2>/dev/null | grep -v :$ | grep ."), "")
+                mine = Path.home().name if Path.home().parent == Path("/home") else ""
+                self.assertEqual(self.run_in("ls /home | grep -v linuxbrew"), mine)
+
+    def test_this_machines_services_are_out_of_reach_but_the_ports_allowed(self):
+        if not sandbox._pasta_works():
+            self.skipTest("pasta (the passt package) is not installed here, or may not run")
+        port, other = self.service(), self.service()
+        self.assertEqual(self.run_in(self.CONNECT.format(port)), "refused")
+        self.assertEqual(self.run_in(self.CONNECT.format(port), sandbox_host_ports=(port,)), "reached")
+        self.assertEqual(self.run_in(self.CONNECT.format(other), sandbox_host_ports=(port,)), "refused")
+        self.assertEqual(self.run_in(self.CONNECT.format(port), sandbox_host_ports=settings.ALL_PORTS), "reached")
+        # Its own localhost works, and it is the same user, not root (which Postgres and Chromium refuse).
+        self.assertEqual(self.run_in("python3 -c 'import socket\ns = socket.create_server((\"127.0.0.1\", 0))\n"
+                                     "socket.create_connection(s.getsockname()); print(\"ok\")'; id -u; touch mine"),
+                         f"ok\n{os.getuid()}")
+        self.assertEqual((self.app / "mine").stat().st_uid, os.getuid())
+
+    def test_a_stopped_command_in_its_own_network_is_killed(self):
+        if not sandbox._pasta_works():
+            self.skipTest("pasta (the passt package) is not installed here, or may not run")
+        token = CancelToken()
+        threading.Timer(1, token.cancel).start()
+        with self.assertRaises(Cancelled):
+            verify.run_command(self.app, "for i in $(seq 200); do date +%N > beat; sleep 0.05; done", self.cfg, "test command", token)
+        time.sleep(0.3)
+        last = (self.app / "beat").read_text()
+        time.sleep(0.3)
+        self.assertEqual((self.app / "beat").read_text(), last)
+
+    def test_killing_a_command_kills_what_its_first_process_started_itself(self):
+        # As pasta under its AppArmor profile: it can't take its child down with it, which keeps the output open.
+        proc = sandbox.Process(["sh", "-c", "sleep 20 & echo started; wait"], stdout=subprocess.PIPE)
+        self.addCleanup(proc.stdout.close)
+        self.assertEqual(proc.stdout.readline(), b"started\n")
+        started = time.monotonic()
+        proc.kill()
+        self.assertEqual(proc.stdout.read(), b"")  # returns once nothing holds it
+        self.assertLess(time.monotonic() - started, 5)
+        proc.wait()
+        proc.kill()  # again, once it ended: nothing
+
+    def test_without_pasta_a_command_runs_as_before_and_the_server_says_so(self):
+        with mock.patch.object(sandbox, "_pasta_works", return_value=False):
+            self.assertEqual(sandbox.wrap(["true"], self.cfg, [])[0], "bwrap")
+            self.assertEqual(self.run_in(self.CONNECT.format(self.service())), "reached")
+            with self.assertLogs("shadowdev", "WARNING") as logs:
+                sandbox.probe(self.cfg)
+        self.assertIn("install the package `passt`", logs.output[0])
+
+    def test_the_ports_come_from_the_environment(self):
+        self.assertEqual(settings._ports(None), ())
+        self.assertEqual(settings._ports(" 5432, 6379,"), (5432, 6379))
+        self.assertEqual(settings._ports("All"), settings.ALL_PORTS)
+        for bad in ("0", "70000", "redis", "5432-5440", "²"):
+            with self.assertRaises(SystemExit):
+                settings._ports(bad)
+
+
 class LimitsTest(unittest.TestCase):
     def test_without_systemd_a_scope_there_is_no_limit_and_nothing_fails(self):
         cfg = make_cfg(Path(tempfile.mkdtemp()))
@@ -102,6 +194,7 @@ class LimitsTest(unittest.TestCase):
         self.assertEqual(argv[:4], ["systemd-run", "--user", "--scope", "--quiet"])
         self.assertIn("MemoryMax=4096M", argv)
         self.assertIn("TasksMax=2048", argv)
+        self.assertIn(f"RuntimeMaxSec={cfg.claude_timeout_seconds + 60}", argv)  # ends what a killed server left
 
     def test_the_bus_is_unset_inside_the_sandbox(self):
         cfg = make_cfg(Path(tempfile.mkdtemp()))

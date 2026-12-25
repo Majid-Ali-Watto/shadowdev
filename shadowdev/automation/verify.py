@@ -33,9 +33,17 @@ MAX_REPORTS = 500
 REPORT_DIR_ENV = "SHADOWDEV_REPORT_DIR"
 MAX_BASELINES = 64  # baseline results kept (by repo, base commit and commands); the oldest go first
 NOT_TESTED = "no test command is set for this repo, so the change was not tested"
-# What a change never touches: CI runs these with the repository's secrets, so a change to them,
-# written from an issue, a review comment or CI output, could hand those secrets to whoever wrote it.
-CI_CONFIG = (".github/workflows/", ".github/actions/")
+# What a change never touches, as it is written from an issue, a review comment or CI output, which anyone
+# may have written: what CI runs with the repository's secrets, and what says who must review a change;
+CI_CONFIG = re.compile(
+    r"\.github/(?:workflows|actions)/|(?:\.github/)?dependabot\.ya?ml$|(?:\.github/|\.gitlab/|docs/)?CODEOWNERS$"
+    r"|\.(?:circleci|buildkite|gitlab/ci)/"
+    r"|(?:.*/)?(?:\.gitlab-ci|\.travis|\.drone|azure-pipelines|bitbucket-pipelines)\.ya?ml$|(?:.*/)?Jenkinsfile(?:[.-][^/]*)?$",
+    re.IGNORECASE | re.DOTALL)
+# and what a tool runs by itself on the machine of whoever checks the change out (git hooks, editors, Claude Code).
+AUTO_RUN = re.compile(
+    r"(?:.*/)?(?:\.husky/|\.claude/hooks/|\.claude/settings[^/]*\.json$|\.mcp\.json$|\.vscode/tasks\.json$"
+    r"|\.pre-commit-config\.ya?ml$|\.?lefthook\.ya?ml$)", re.IGNORECASE | re.DOTALL)
 # Credentials in full, not just a prefix (code may well name one, as a pattern): a change carrying
 # one would publish it under the developer's name. Claude's own token is one of them.
 CODE_SECRET_RE = re.compile(
@@ -79,8 +87,8 @@ def run_command(cwd: Path, command: str, cfg: Config, label: str, cancel: Cancel
     started, timeout = time.monotonic(), cfg.command_timeout_seconds
     argv = [*sandbox.limits_prefix(cfg), "prlimit", f"--fsize={MAX_FILE_BYTES}", "--core=0", "--",
             *sandbox.wrap_command(command, cfg, cwd, writable)]
-    proc = subprocess.Popen(argv, cwd=cwd, env=sandbox.env(Path.home(), **env),
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    proc = sandbox.Process(argv, cwd=cwd, env=sandbox.env(Path.home(), **env),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     watchdog = threading.Timer(timeout, proc.kill)
     watchdog.start()
     tail = bytearray()
@@ -289,9 +297,9 @@ def _check(c: Checkout, scratch: Path, cfg: Config) -> tuple[bool, str]:
 
 def unshippable(c: Checkout, scratch: Path) -> str | None:
     """Why the change can't be pushed whatever its tests say, or None: it edits CI configuration
-    (CI_CONFIG) or adds a credential (CODE_SECRET_RE). Only what the run changed counts: what differs
-    both from the commit the clone is on and from the base it is tested against, so what a merge
-    brings in from the base is not the change's."""
+    (CI_CONFIG) or what runs by itself on a developer's machine (AUTO_RUN), or adds a credential
+    (CODE_SECRET_RE). Only what the run changed counts: what differs both from the commit the clone is on
+    and from the base it is tested against, so what a merge brings in from the base is not the change's."""
     scratch.mkdir(parents=True, exist_ok=True)
     tree = gitops.snapshot(c.clone, scratch / f"{c.repo.name}.guard-index")
     starts = {gitops.git(c.clone, "rev-parse", f"{commit}^{{tree}}") for commit in ("HEAD", c.base_commit)}
@@ -300,13 +308,17 @@ def unshippable(c: Checkout, scratch: Path) -> str | None:
                                for start in starts))
     if not paths:
         return None
-    ci = sorted(p for p in paths if p.startswith(CI_CONFIG))
+    ci = sorted(p for p in paths if CI_CONFIG.match(p))
+    auto_run = sorted(p for p in paths if AUTO_RUN.match(p))
     added = set.intersection(*(_added_lines(c.clone, start, tree) for start in starts))
-    leaked = sorted({where for where, line in added if CODE_SECRET_RE.search(line)})
+    leaked = sorted({where for where, line in added if CODE_SECRET_RE.search(line.replace("\0", ""))})  # \0: UTF-16
     problems = []
     if ci:
         problems.append(f"[{c.repo.name}] The change edits CI configuration ({', '.join(ci[:10])}), which CI runs with "
-                        "the repository's secrets: that is not changed here. Undo those edits.")
+                        "the repository's secrets or which says who must review: that is not changed here. Undo those edits.")
+    if auto_run:
+        problems.append(f"[{c.repo.name}] The change edits what runs by itself on a developer's machine "
+                        f"({', '.join(auto_run[:10])}): that is not changed here. Undo those edits.")
     if leaked:
         problems.append(f"[{c.repo.name}] The change adds what looks like a credential (a token or a private key) in "
                         f"{', '.join(leaked[:10])}. Remove it: real credentials never go in the code.")
@@ -317,10 +329,11 @@ def unshippable(c: Checkout, scratch: Path) -> str | None:
 
 def _added_lines(clone: gitops.Clone, tree_a: str, tree_b: str) -> set[tuple[str, str]]:
     """(file, line) for each line added from tree_a to tree_b. Every added line is found, however the
-    file is named: the name, from the diff's header, only says where."""
+    file is named (the name, from the diff's header, only says where) and whatever it holds: a binary
+    file's too, and a line ends only at \\n, as git's do."""
     added, where, in_hunk = set(), "?", False
-    diff = gitops.git(clone, "diff-tree", "-r", "-p", "--no-color", "--no-ext-diff", "--no-textconv", tree_a, tree_b)
-    for line in diff.splitlines():
+    diff = gitops.git(clone, "diff-tree", "-r", "-p", "--text", "--no-color", "--no-ext-diff", "--no-textconv", tree_a, tree_b)
+    for line in diff.split("\n"):
         if line.startswith("diff --git "):
             where, in_hunk = "?", False
         elif not in_hunk and line.startswith("+++ "):

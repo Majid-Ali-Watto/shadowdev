@@ -78,6 +78,7 @@ ShadowDev/
 │   │                      between the signed-in pages and sends their forms without reloading
 │   ├── clients/           atlassian.py (Jira OAuth sign-in), jira.py, github.py, slack.py, rest.py,
 │   │                      refusals.py (tokens a platform keeps refusing are not sent again)
+│   │                      desktop.py (notifications on this computer's desktop)
 │   └── automation/        working on one issue
 │       ├── pipeline.py    analyse → change → test → PR
 │       ├── review.py      address review comments and failing CI on its PRs; review a colleague's PR
@@ -87,7 +88,7 @@ ShadowDev/
 │       ├── verify.py      sandboxed setup/test commands, JUnit results, base-branch baselines
 │       ├── agent.py       headless Claude Code session, as the developer
 │       ├── assistant.py   Claude reading a Slack message to themselves: what it asks for, and the answer (text only, no tools)
-│       ├── limits.py      the Claude account's usage limits: holding runs, waiting for a reset
+│       ├── limits.py      the Claude account's usage limits and daily cap: holding runs, waiting for a reset
 │       ├── rules.py       release branches, fix versions, urgency by Jira priority
 │       ├── gitops.py      git as the developer: list branches, clone, commit, push (each command names its git dir, kept outside the sandbox)
 │       ├── workspace.py   a run's folders: clones, their git dirs, scratch; removing them; the self-heal loop

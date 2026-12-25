@@ -65,7 +65,7 @@ sidebar on the left; on a phone, in a row along the top):
   in the last 7 days (and failed, and asking you), and Claude's cost and time in them
 - **Running now**: each running run's progress through its phases, and what queued ones wait for
 - **Claude usage**: per Claude account, how much of its 5-hour and weekly limits is used, when each
-  resets, and whether it is at its limit (amber from 90%)
+  resets, whether it is at its limit (amber from 90%), and what it spent of its daily cap
 - **PRs in review**: the PRs your runs opened, until they close, and how each stands as last read
   from GitHub: waiting for review, comments to answer, changes requested, CI failing, conflicts, or
   approved; *fixing* or *queued* while a run works on it
@@ -105,7 +105,7 @@ Search them by issue key, message or note, narrow them under **Filters** by stat
 type (Jira issues or pull requests), and page through them 20 at a time; the search and filters are
 in the address, so a filtered list can be bookmarked or shared.
 Tick finished runs (or the box in the header, for all) and press **Delete selected** to remove them from the list;
-queued and running ones are stopped first, and tickets and PRs are never touched.
+queued and running ones can't be ticked (stop them first), and tickets and PRs are never touched.
 
 ## How a run works
 
@@ -282,6 +282,12 @@ by them, so no work is paid for twice:
   until when), and Claude then continues in the same conversation from where it stopped. A limit
   that resets later fails the run as before, and its code is deleted
 
+**Daily cap.** Under *Accounts*, each Claude account can have a cap in US dollars a day. Once its requests
+have cost that much, no new run starts on it until midnight (the server's time): runs stay **queued** and
+say why, and start at once if you raise the cap. Runs in progress finish, so the day can end a little above
+it. Dollars are what Claude reports: its API price, also for a subscription. Questions you ask from Slack
+count but are still answered.
+
 **Switching Claude accounts.** With several Claude accounts connected, a project's **Switch Claude
 account at its limit** (under *Automation*, off by default) lets its runs go on with another of
 your accounts instead of waiting: a new run starts on the first of your accounts that is not at a
@@ -299,12 +305,12 @@ Console API key reports no limits and is never held.
 **What to change, and how review is asked for**, on **Run issues now**:
 
 - **Repos to change**: a checkbox for each of the project's repos (the picked project's; before one
-  is picked, each project's under its name). Tick the ones the fix may change: with several repos at
-  least one, and a project of one repo has it ticked already. When Claude finds the fix needs another
+  is picked, each project's under its name). Tick the ones the fix may change, or none to let
+  Claude decide; a project of one repo has it ticked already. When Claude finds the fix needs another
   repo too, nothing is changed: the run ends as **question** and you are told (*Tell me*). Run it
   again with that repo ticked too, or as it is to keep to your choice; the PR then lists what was
   left out under **Assumptions**. With *Ask me technical questions* off you are not asked, and it
-  keeps to your choice. Ticking every repo lets Claude decide, as do runs that start by themselves
+  keeps to your choice. Ticking every repo lets Claude decide too, as do runs that start by themselves
   (webhook, polling).
 - **Review request in Slack**: *One message for all issues* (the default) or *A message for each
   issue*. One message is posted once the last of the issues run separately has finished, with a
@@ -496,7 +502,10 @@ like any other, named after the PR (`acme/fe#12`), and can be stopped there.
 - **Stop** (next to a queued or running run in **Recent runs**) stops that run: a queued one never
   starts; a running one stops at once (Claude and the test commands are killed, nothing more is
   pushed or written to Jira, and its code is deleted). The ticket is left as it was, so you can
-  see how far the run got. A `git push` already under way finishes.
+  see how far the run got.
+- **Stop all queued** (above the list, with two or more queued) stops them together; runs in progress go on.
+- **Notify me on this computer's desktop** (*Settings → Timing and limits*, on by default) shows a
+  notification when a run is done, failed or asks you, on the Linux desktop ShadowDev runs on (not in Docker).
 - **Pause automation** stops ShadowDev from working on your issues and keeps your settings:
   webhooks for your issues are ignored, queued runs are skipped, and runs can't be started. A run
   in progress finishes. **Resume automation** turns it back on.

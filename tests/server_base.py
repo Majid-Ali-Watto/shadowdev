@@ -113,7 +113,8 @@ class WebTest(Env):
 
         def submit_sequence(items, uid, delay):
             self.sequences.append((delay, [keys[0] for _, keys, *_ in items]))
-            return [submit(project, keys, uid, note, repos=repos, batch=batch) for project, keys, note, repos, batch in items]
+            return [submit(project, keys, uid, note, repos=repos, batch=batch, urgency=urgency)
+                    for project, keys, note, repos, batch, urgency in items]
 
         self.sequences = []  # (seconds between, the issues in order) of each sequence queued
         self.pool = mock.Mock(submit=submit, submit_sequence=submit_sequence, log=self.runs.log)

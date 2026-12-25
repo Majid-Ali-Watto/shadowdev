@@ -153,6 +153,13 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
   - A run's code is deleted when it ends (`workspace.remove_code`); only a dry run keeps its change.
     A run waiting for a Claude limit to reset has not ended; it waits at most `limits.RESETS_SOON`.
     Its transcript is deleted from every Claude config dir it may have used (`agent.config_dirs`).
+  - `workspace.sweep` deletes what cut-off runs left when the server starts, only once the server has its address
+    (`server.serve`): a second server started by mistake must not touch the first one's runs.
+  - The sandbox hides the machine's logs, other drives and homes (`sandbox.HIDDEN`), and with `pasta` installed gives
+    each command its own network (`sandbox.pasta`): this machine's localhost only through `SANDBOX_HOST_PORTS`.
+    Start sandboxed commands with `sandbox.Process`: killing pasta alone leaves the command running. VS Code's snap
+    terminal can't run the packaged pasta, so its tests skip there: run them with `systemd-run --user --pipe --wait`.
+  - No run starts on a Claude account past its daily cap (`limits.SPEND`, kept in `claude_spend` apart from the runs).
   - A run uses another Claude account than its subscription's only with `Settings.switch_claude`
     on (`Actor.spare_claudes`), and only the same developer's.
   - A developer can only act on issues assigned to them (to the Jira account of their
@@ -163,7 +170,7 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
     `gitops.snapshot` before and after). A command writes only its own clone or worktree and its
     report folder (`sandbox.wrap_command`): never another clone, nor scratch, where ShadowDev writes.
   - A change is never pushed when it edits CI configuration (`verify.CI_CONFIG`: CI runs it with the
-    repo's secrets) or adds a credential (`verify.CODE_SECRET_RE`): `verify.unshippable`, checked in
+    repo's secrets) or what runs by itself on a developer's machine (`verify.AUTO_RUN`), or adds a credential (`verify.CODE_SECRET_RE`): `verify.unshippable`, checked in
     `workspace.heal`, which every flow that pushes goes through.
   - Atlassian's personal data reporting (`services/privacy.py`) must keep erasing closed accounts:
     any new place that stores Atlassian personal data must be cleared by `erase_closed_jira`.
@@ -215,7 +222,8 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
 - `verify.BASELINES` caches baseline results across runs, and across restarts in the database once
   `build_app` hands it `repositories/baselines.py` (results only, never output); tests clear it,
   store and all, in `setUp`. Tests that
-  record Claude usage clear `limits.USAGE` the same way.
+  record Claude usage clear `limits.USAGE` the same way, and `limits.SPEND.use(None)` after `build_app`.
+- Only `server.serve` sets `RunQueue.desktop`, so tests never show a notification on the desktop.
 - `clients/refusals.REFUSALS` (tokens a platform keeps refusing, not sent again) is global: `build_app` and
   `server_base.Env` reset it (`AccountGuard.install`); a test that builds neither and counts refusals configures it.
   A new client that sends a developer's token goes through `refusals.guarded`.

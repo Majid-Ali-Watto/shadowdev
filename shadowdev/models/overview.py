@@ -42,7 +42,9 @@ class ClaudeUsage:
     """One of the developer's Claude accounts: its usage windows as last reported."""
     label: str
     windows: dict[str, tuple[float, float]]  # automation.limits.Usage.windows
-    held: bool  # at a limit: no run starts on it
+    held: bool  # at a limit, or its daily cap: no run starts on it
+    spent: float = 0  # US dollars today
+    cap: float = 0  # its daily cap; 0: none
 
 
 @dataclass(frozen=True)

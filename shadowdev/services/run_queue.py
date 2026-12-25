@@ -33,9 +33,10 @@ from .outbox import Holding
 
 log = logging.getLogger("shadowdev")
 
-MAX_JOBS_PER_PROJECT = 10  # of one developer in one project, queued or running
+MAX_JOBS_PER_PROJECT = 10  # of one developer in one project, queued or running, not counting assignments started by themselves
 MAX_WORKERS = 20  # runs at the same time, of all developers: what one machine can take
 MAX_TOLD_CHARS = 200  # of a failed run's message, in what the developer is told
+DESKTOP_TITLES = {"done": "is done", "failed": "failed", "question": "asks you a question"}  # by a run's status
 STOP_SECONDS = 10  # what a run being stopped at shutdown gets to end and record that
 
 
@@ -94,12 +95,14 @@ class RunQueue:
         self._queue = FairQueue(lambda user_id: users.limits(user_id).max_parallel_runs, self._lane)
         self._pending: set[tuple[str, str]] = set()  # (Jira site, issue key) queued or running
         self._jobs: dict[int, tuple[int, int, CancelToken]] = {}  # run id -> (developer, project, token)
+        self._counted: set[int] = set()  # run ids that count towards MAX_JOBS_PER_PROJECT
         self._records: dict[int, runlog.Record] = {}  # run id -> what it logged so far, while a worker is on it
         # Runs of a sequence not handed to the workers yet: run id -> (the run it follows, its job), and,
         # while a timer is to start it, run id -> (timer, its job).
         self._held: dict[int, tuple[int, Job]] = {}
         self._timers: dict[int, tuple[threading.Timer, Job]] = {}
         self._lock = threading.Lock()
+        self.desktop: Callable[[str, str], None] | None = None  # shows (title, text) on this computer's desktop
         self._closing = False  # the server is stopping: no run starts any more
         self._working = 0  # runs a worker is on
 
@@ -132,22 +135,23 @@ class RunQueue:
                   delay, urgency, run_id, resume_from)
         return self.queue(job)[0]
 
-    def submit_sequence(self, items: list[tuple[Project, list[str], str, tuple[str, ...], int | None]], user_id: int,
+    def submit_sequence(self, items: list[tuple[Project, list[str], str, tuple[str, ...], int | None, int]], user_id: int,
                         delay: float) -> list[str | None]:
         """Queue jobs that run one after another, each `delay` seconds after the one before has
-        ended (however it ended). `items`: (project, keys, note, repos, batch) per job. Returns,
+        ended (however it ended). `items`: (project, keys, note, repos, batch, urgency) per job. Returns,
         per job, why it was not queued, or None; one that is not queued is left out of the sequence."""
         refusals, before = [], None
-        for project, keys, note, repos, batch in items:
+        for project, keys, note, repos, batch, urgency in items:
             refusal, run_id = self.queue(Job(project, tuple(keys), user_id, note=note, repos=repos, batch=batch,
-                                             follows=before, delay=delay))
+                                             follows=before, delay=delay, urgency=urgency))
             refusals.append(refusal)
             before = run_id or before
         return refusals
 
     def queue(self, job: Job) -> tuple[str | None, int | None]:
         """Queue a job. Returns (why not, None), or (None, its run). The developer's runs of a project
-        are limited (MAX_JOBS_PER_PROJECT); an issue already queued or running is refused. `automatic`
+        are limited (MAX_JOBS_PER_PROJECT), except those that nobody would start again if refused: `automatic`
+        ones, and those resumed after a restart. An issue already queued or running is refused. `automatic`
         jobs leave alone an issue whose last run failed or was stopped, or asked questions: ShadowDev's
         own comment about the failure updates the issue, which would start it again, and again."""
         pending = _pending_of(job)
@@ -163,7 +167,8 @@ class RunQueue:
             busy = sorted(k for _, k in self._pending & pending)
             if busy:
                 return f"already queued or running: {', '.join(busy)}", None
-            if sum(1 for owner, p, _ in self._jobs.values() if (owner, p) == (job.user_id, job.project.id)) >= MAX_JOBS_PER_PROJECT:
+            counts = not job.automatic and job.run_id is None
+            if counts and sum(self._jobs[r][:2] == (job.user_id, job.project.id) for r in self._counted) >= MAX_JOBS_PER_PROJECT:
                 return f"you already have {MAX_JOBS_PER_PROJECT} runs of {job.project.name} queued or running", None
             # Recorded only once the run exists: if the database write fails, the issues must not stay held.
             run_id = job.run_id or self.runs.add(", ".join(job.keys), job.user_id, job.project.id, job.project.name, job.note,
@@ -171,6 +176,8 @@ class RunQueue:
             self._pending |= pending
             job = replace(job, run_id=run_id)
             self._jobs[run_id] = (job.user_id, job.project.id, CancelToken())
+            if counts:
+                self._counted.add(run_id)
             waits = job.follows is not None and job.follows in self._jobs  # the run before it is still queued or running
             if waits:
                 self._held[run_id] = (job.follows, job)
@@ -214,7 +221,8 @@ class RunQueue:
             self._start_later(job, job.delay)
 
     def _start_now(self, run_ids: list[int]) -> None:
-        """Runs being stopped while they wait for their turn go to the workers at once, which end them."""
+        """Runs being stopped while they wait for their turn, or for a free slot, go to the workers at
+        once, which end them."""
         for run_id in run_ids:
             with self._lock:
                 held, timed = self._held.pop(run_id, None), self._timers.pop(run_id, None)
@@ -222,6 +230,7 @@ class RunQueue:
                 timed[0].cancel()
             if held or timed:
                 self._put(held[1] if held else timed[1])
+        self._queue.expedite(set(run_ids))
 
     def run_forever(self) -> None:
         while True:
@@ -250,6 +259,7 @@ class RunQueue:
                     log.exception("run %d: could not be run", run_id)
                     self.runs.update(run_id, "failed", "ShadowDev could not run it; see the server log")
             self.runs.set_record(run_id, time.monotonic() - started, record.cost, record.turns, record.log)
+            self._tell_desktop(job)
         except Exception:
             log.exception("run %d: could not keep its log", run_id)
 
@@ -274,6 +284,7 @@ class RunQueue:
         with self._lock:
             self._pending -= _pending_of(job)
             del self._jobs[run_id]
+            self._counted.discard(run_id)
             self._records.pop(run_id, None)
             if ran:
                 self._working -= 1
@@ -352,6 +363,19 @@ class RunQueue:
         self._start_now([run_id])
         log.info("run %d: stop requested by its developer", run_id)
         return True
+
+    def stop_queued(self, user_id: int) -> int:
+        """Stop the developer's queued runs, all at once, so none starts because the one before it was
+        stopped. Those in progress go on. Returns how many."""
+        with self._lock:
+            stopped = [run_id for run_id, (owner, _, _) in self._jobs.items()
+                       if owner == user_id and self.runs.mark_stopping(run_id, only_queued=True)]
+            for run_id in stopped:
+                self._jobs[run_id][2].cancel()
+        self._start_now(stopped)
+        if stopped:
+            log.info("stopped %d queued run(s) (developer %s)", len(stopped), user_id)
+        return len(stopped)
 
     def stop_runs(self, user_id: int | None = None, project_ids: set[int] | None = None) -> int:
         """Stop the queued and running jobs of a developer and/or of projects. Returns how many."""
@@ -504,6 +528,16 @@ class RunQueue:
             log.exception("%s: could not check whether its tokens were refused", label)
             reason = ""
         return f"{reason} {message}" if reason else message
+
+    def _tell_desktop(self, job: Job) -> None:
+        """On the desktop, for a developer who left that on (Limits.desktop_notifications): a run that is done,
+        failed or asks them. Not that work on a PR is done: it starts by itself, and often."""
+        if not self.desktop or not self.users.limits(job.user_id).desktop_notifications:
+            return
+        run = self.runs.get(job.user_id, job.run_id)
+        said = DESKTOP_TITLES.get(run["status"]) if run else None
+        if said and not (job.work and run["status"] == "done"):
+            self.desktop(f"{', '.join(job.keys)} {said}", f"{job.project.name}: {' '.join(run['message'].split())[:MAX_TOLD_CHARS]}")
 
     def _tell_failed(self, job: Job, project: Project, actor, message: str) -> None:
         """Tell the developer, the ways they chose (Settings.notify_failures), that their run failed and why.

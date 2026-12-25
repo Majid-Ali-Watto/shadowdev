@@ -23,11 +23,12 @@ Whichever you pick, do step 2 first, then your section, then steps 3 to 5. Runni
 running in Docker use the same `.env` and `data/`, so you can switch later without losing anything
 (but never run both on one checkout at the same time).
 
-On a desktop or laptop, prefer Docker. The sandbox shares the network of whatever runs it, so run
-directly, a setup or test command (code shaped by whoever writes the Jira issues, and the packages it
-installs) can reach the services on your machine's `localhost` (a dev database, a local admin page)
-and your desktop session's sockets. In Docker it has the container's network: those are out of
-reach, while npm, uv and the internet still work. Services you start listening on every address
+On a desktop or laptop, run it directly with the `passt` package installed (2A), or in Docker. A setup or
+test command is code shaped by whoever writes the Jira issues, and by the packages it installs. With
+`passt`, or in Docker, it can't reach the services on your machine's `localhost` (a dev database, a local
+admin page) nor your desktop session's sockets, while npm, uv and the internet still work. Without either,
+it can. Tests that need a database on your machine: allow its port with `SANDBOX_HOST_PORTS` in `.env`.
+With Docker, services you start listening on every address
 (`0.0.0.0`) can still be reached through Docker's network, so bind them to `127.0.0.1`. A team's
 server, with no desktop and only ShadowDev on it, is fine run directly (2A).
 
@@ -97,9 +98,9 @@ For Debian, Ubuntu, Fedora, Arch and the like. Run it as a normal user, never as
 1. **Install what it runs with.**
 
    ```bash
-   sudo apt install git make bubblewrap util-linux python3        # Debian, Ubuntu
-   sudo dnf install git make bubblewrap util-linux python3        # Fedora
-   sudo pacman -S git make bubblewrap util-linux python           # Arch
+   sudo apt install git make bubblewrap passt util-linux python3  # Debian, Ubuntu
+   sudo dnf install git make bubblewrap passt util-linux python3  # Fedora
+   sudo pacman -S git make bubblewrap passt util-linux python     # Arch
    curl -LsSf https://astral.sh/uv/install.sh | sh                # uv (installs Python packages)
    curl -fsSL https://claude.ai/install.sh | bash                 # the claude CLI
    ```

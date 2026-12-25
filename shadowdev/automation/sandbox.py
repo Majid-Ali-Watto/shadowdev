@@ -3,7 +3,8 @@ test commands (they run code Claude wrote from ticket text) and Claude itself.
 
 Built as an allowlist. Inside, a process sees:
 - the system read-only (/usr, /etc, ...), with a private /tmp, /dev and /proc, and an empty
-  /run, which hides the D-Bus/systemd user sockets, the docker socket and SSH agents
+  /run, which hides the D-Bus/systemd user sockets, the docker socket and SSH agents; the machine's
+  logs, mail, backups, other drives and other users' homes are empty too (HIDDEN)
 - an empty home directory, with only the configured toolchains (read-only) and package
   caches (writable, one set per project) mounted back
 - its own run's folders, writable; each clone's git dir read-only, at its own path and at the
@@ -11,17 +12,21 @@ Built as an allowlist. Inside, a process sees:
 - none of ShadowDev's files: not the .env, the token database or other runs' code
 - an allowlisted environment, so no secrets
 - a memory and process cap, when systemd can give one (see limits_prefix), and tmpfs sizes
-The network stays available (npm, uv, services like Redis on localhost); with nothing else
-visible, a run can only send out what its developer can read anyway.
+The internet stays available (npm, uv). With `pasta` (the passt package) installed, the sandbox has a
+network of its own: what listens on this machine (a dev database, an admin page, ShadowDev itself) can't be
+reached, but for the ports in SANDBOX_HOST_PORTS. Without it, it can.
 """
 import functools
 import logging
 import os
 import re
+import shutil
+import signal
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 
-from ..config import ENV_FILE, Config
+from ..config import ALL_PORTS, ENV_FILE, Config
 from . import gitops
 
 log = logging.getLogger("shadowdev")
@@ -31,6 +36,13 @@ ENV_ALLOW = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TERM", "NVM_DIR", "NVM
 # How systemd-run reaches the user's bus, which the limits need, outside the sandbox. Unset inside it.
 BUS_ENV = ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 MB = 1024**2
+# Folders of the machine that no build or test needs: logs (an admin's account can read them all), mail,
+# backups, crash dumps, other drives (on WSL, Windows itself).
+HIDDEN = ("/var/log", "/var/backups", "/var/crash", "/var/mail", "/var/spool", "/var/tmp", "/mnt", "/media", "/srv",  # noqa: S108
+          "/boot", "/root")
+HOMEBREW = "/home/linuxbrew"  # the one home that holds tools, not a user's files
+# Where the sandbox's DNS queries go when it has its own network: pasta answers there, from the machine's resolver.
+DNS = "169.254.1.1"
 
 
 def env(home: Path, **extra: str) -> dict:
@@ -87,20 +99,88 @@ def _tmpfs(path: str, cfg: Config) -> list[str]:
     return ["--tmpfs", path]
 
 
+def _others_homes(home: Path) -> list[str]:
+    try:
+        return [str(p) for p in Path("/home").iterdir() if p != home and str(p) != HOMEBREW]
+    except OSError:
+        return []
+
+
+def pasta(ports: tuple[int, ...] = ()) -> list[str]:
+    """The argv prefix that runs a command in a network of its own, which reaches the internet and the local
+    network but not this machine, except `ports` of its localhost (at the sandbox's own localhost)."""
+    return ["pasta", "--quiet", "--config-net", "--no-map-gw", "--dns-forward", DNS, "-t", "none", "-u", "none",
+            "-T", ",".join(map(str, ports)) or "none", "-U", "none", "--"]
+
+
+# Inside pasta the user is root, which some tools refuse (Postgres, Chromium): the sandbox makes it the user again.
+def _as_user() -> list[str]:
+    return ["--unshare-user", "--uid", str(os.getuid()), "--gid", str(os.getgid())]
+
+
+@functools.cache
+def _pasta_works() -> bool:
+    """Whether a sandbox can have its own network here: pasta is installed, and may run bwrap. Checked once."""
+    if not shutil.which("pasta"):
+        return False
+    try:
+        return subprocess.run([*pasta(), "bwrap", "--ro-bind", "/", "/", *_as_user(), "--", "true"],
+                              capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def own_network(cfg: Config) -> bool:
+    return cfg.sandbox_host_ports != ALL_PORTS and _pasta_works()
+
+
+def _resolver(cfg: Config) -> list[str]:
+    """The mounts that make DNS work inside: /etc/resolv.conf may be a link into a folder hidden there."""
+    resolv = Path("/etc/resolv.conf").resolve()  # e.g. /run/systemd/resolve/stub-resolv.conf
+    if not resolv.exists():
+        return []
+    if own_network(cfg):  # the machine's own resolver, often on its localhost, is out of reach
+        cfg.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ours = cfg.data_dir / "sandbox-resolv.conf"
+        if not ours.exists():
+            ours.write_text(f"nameserver {DNS}\n")
+        return ["--ro-bind", str(ours), str(resolv)]
+    if resolv.is_relative_to("/run"):
+        return ["--ro-bind", str(resolv.parent), str(resolv.parent)]
+    return ["--ro-bind", str(resolv), str(resolv)] if str(resolv).startswith(HIDDEN) else []
+
+
+class Process(subprocess.Popen):
+    """A sandboxed command, which `kill` stops with all it started. Killing pasta alone doesn't: its AppArmor
+    profile (Debian, Ubuntu) keeps it from taking down bwrap, which would run on and hold the output open."""
+
+    def kill(self) -> None:
+        if self.poll() is None:
+            with suppress(OSError):  # it ended meanwhile
+                os.kill(self.pid, signal.SIGSTOP)  # so that it starts nothing after its children are listed
+                os.waitid(os.P_PID, self.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
+                for children in Path(f"/proc/{self.pid}/task").glob("*/children"):
+                    for pid in children.read_text().split():
+                        os.kill(int(pid), signal.SIGKILL)
+        super().kill()
+
+
 def wrap(argv: list[str], cfg: Config, writable: list[Path], readonly: list[tuple[Path, Path]] = (),
          cache: str | None = None, visible: list[Path] = ()) -> list[str]:
     """argv running `argv` in the sandbox, with `writable` as the only writable paths (and the project's
     package caches, `cache` being its key), `visible` read-only under them, and `readonly` (source,
     target) mounted read-only on top."""
     home = Path.home()
-    args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-            *_tmpfs("/tmp", cfg), "--tmpfs", "/run", *_tmpfs(str(home), cfg),  # noqa: S108
+    hidden = [p for p in (*HIDDEN, *_others_homes(home)) if os.path.isdir(p) and not os.path.islink(p)]
+    isolated = own_network(cfg)
+    args = [*(pasta(cfg.sandbox_host_ports) if isolated else []),
+            "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            *_tmpfs("/tmp", cfg), "--tmpfs", "/run", *(a for p in hidden for a in _tmpfs(p, cfg)),  # noqa: S108
+            *_tmpfs(str(home), cfg), *(_as_user() if isolated else []),
             "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session"]
     for name in BUS_ENV:
         args += ["--unsetenv", name]
-    resolv = Path("/etc/resolv.conf").resolve()  # e.g. /run/systemd/resolve/stub-resolv.conf
-    if resolv.is_relative_to("/run") and resolv.exists():
-        args += ["--ro-bind", str(resolv.parent), str(resolv.parent)]
+    args += _resolver(cfg)
     # ShadowDev's own files, wherever it is installed (also covered by the empty home).
     for path in (cfg.data_dir, ENV_FILE, cfg.worktree_root):
         if path.is_dir():
@@ -161,7 +241,8 @@ def limits_prefix(cfg: Config) -> list[str]:
     configured or systemd can't give one: nothing else is safe, since RLIMIT_NPROC counts per user."""
     if not (cfg.sandbox_memory_mb or cfg.sandbox_tasks_max) or not _scope_works():
         return []
-    props = []
+    # Every caller stops its command in time; this is for what a killed server left running.
+    props = ["-p", f"RuntimeMaxSec={max(cfg.claude_timeout_seconds, cfg.command_timeout_seconds) + 60}"]
     if cfg.sandbox_memory_mb:
         props += ["-p", f"MemoryMax={cfg.sandbox_memory_mb}M"]
     if cfg.sandbox_tasks_max:
@@ -180,3 +261,11 @@ def probe(cfg: Config) -> None:
         log.info("sandbox: systemd gives no per-command scope here, so commands run without a memory or process limit")
     if not bwrap_supports_size():
         log.info("sandbox: this bwrap has no --size: tmpfs sizes are not capped")
+    if own_network(cfg):
+        ports = ", ".join(map(str, cfg.sandbox_host_ports))
+        log.info("sandbox: commands and Claude can't reach this machine's localhost%s", f", except port {ports}" if ports else "")
+    elif cfg.sandbox_host_ports == ALL_PORTS:
+        log.info("sandbox: commands can reach this machine's localhost (SANDBOX_HOST_PORTS=all)")
+    else:
+        log.warning("sandbox: commands can reach the services on this machine's localhost; install the package `passt` "
+                    "to stop that (in Docker, only the container's are reached)")
