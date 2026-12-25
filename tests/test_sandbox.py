@@ -106,8 +106,16 @@ class MachineTest(unittest.TestCase):
                 continue
             with mock.patch.object(sandbox, "_pasta_works", return_value=own_network):
                 self.assertEqual(self.run_in("ls -A /var/log /var/backups /mnt /media /root 2>/dev/null | grep -v :$ | grep ."), "")
-                mine = Path.home().name if Path.home().parent == Path("/home") else ""
-                self.assertEqual(self.run_in("ls /home | grep -v linuxbrew"), mine)
+                # Only the names of other homes are left.
+                self.assertEqual(self.run_in('for d in /home/*; do case $d in "$HOME"|/home/linuxbrew) ;; *) ls -A "$d";; esac; done'), "")
+
+    def test_the_sandboxs_own_messages_are_not_in_a_commands_output_unless_it_never_ran(self):
+        noisy = ["sh", "-c", 'echo "no IPv6" >&2; exec "$@"', "sh"]
+        with mock.patch.object(sandbox, "limits_prefix", return_value=noisy):
+            self.assertEqual(self.run_in("echo out; echo err >&2; echo out2; exit 1"), "out\nerr\nout2")
+        broken = ["sh", "-c", 'echo "cannot start" >&2; exit 1', "sh"]
+        with mock.patch.object(sandbox, "limits_prefix", return_value=broken):
+            self.assertEqual(self.run_in("echo out"), "cannot start")
 
     def test_this_machines_services_are_out_of_reach_but_the_ports_allowed(self):
         if not sandbox._pasta_works():

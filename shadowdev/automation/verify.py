@@ -11,6 +11,7 @@ import logging
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -87,20 +88,24 @@ def run_command(cwd: Path, command: str, cfg: Config, label: str, cancel: Cancel
     started, timeout = time.monotonic(), cfg.command_timeout_seconds
     argv = [*sandbox.limits_prefix(cfg), "prlimit", f"--fsize={MAX_FILE_BYTES}", "--core=0", "--",
             *sandbox.wrap_command(command, cfg, cwd, writable)]
-    proc = sandbox.Process(argv, cwd=cwd, env=sandbox.env(Path.home(), **env),
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    watchdog = threading.Timer(timeout, proc.kill)
-    watchdog.start()
-    tail = bytearray()
-    with cancel.tracking(proc):
-        try:
-            for chunk in iter(lambda: proc.stdout.read(65536), b""):
-                tail += chunk
-                del tail[:-OUTPUT_LIMIT * 4]
-            proc.wait()
-        finally:
-            watchdog.cancel()
-            proc.stdout.close()
+    with tempfile.TemporaryFile() as sandbox_says:
+        proc = sandbox.Process(argv, cwd=cwd, env=sandbox.env(Path.home(), **env),
+                               stdout=subprocess.PIPE, stderr=sandbox_says)
+        watchdog = threading.Timer(timeout, proc.kill)
+        watchdog.start()
+        tail = bytearray()
+        with cancel.tracking(proc):
+            try:
+                for chunk in iter(lambda: proc.stdout.read(65536), b""):
+                    tail += chunk
+                    del tail[:-OUTPUT_LIMIT * 4]
+                proc.wait()
+            finally:
+                watchdog.cancel()
+                proc.stdout.close()
+        if proc.returncode and not tail:  # perhaps the sandbox didn't even start
+            sandbox_says.seek(0)
+            tail += sandbox_says.read(OUTPUT_LIMIT)
     cancel.check()
     output = tail.decode(errors="replace")[-OUTPUT_LIMIT:]
     took = time.monotonic() - started

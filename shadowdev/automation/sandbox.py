@@ -208,20 +208,22 @@ def wrap(argv: list[str], cfg: Config, writable: list[Path], readonly: list[tupl
 
 
 def wrap_command(command: str, cfg: Config, cwd: Path, also: list[Path] = ()) -> list[str]:
-    """A project setup/test command (shell) in the sandbox. Writable: only the folder it runs in (its
-    clone, or a baseline or regression worktree in scratch) and `also` (its test report folder), each
-    mounted, so it can't be swapped for a link. The run's other folders are only readable: one repo's
+    """A project setup/test command (shell) in the sandbox, all its output on stdout: on stderr come only
+    the sandbox's own messages (pasta has warnings for a network without IPv6, say).
+    Writable: only the folder it runs in (its clone, or a baseline or regression worktree in scratch) and `also` (its
+    test report folder), each mounted, so it can't be swapped for a link. The run's other folders are only readable: one repo's
     commands can't plant a change in another, which that repo's checks would never see, nor links in
     scratch where ShadowDev itself writes (its indexes, worktrees and report folders). The clones' git
     dirs are read-only."""
+    argv = ["sh", "-c", 'exec sh -c "$1" 2>&1', "sh", command]
     dirs = run_dirs(cfg, cwd)
     if not dirs:  # not inside a run's folders: nothing is writable, and there are no clones
-        return wrap(["sh", "-c", command], cfg, [])
+        return wrap(argv, cfg, [])
     workspace, scratch = dirs
     parts = cwd.resolve().relative_to(cfg.worktree_root.resolve()).parts
     depth = 2 if parts[0] == workspace.name else 3  # <workspace>/<clone>, <scratch>/<baseline|regression>/<repo>
     own = [cfg.worktree_root.joinpath(*parts[:depth])] if len(parts) >= depth else []
-    return wrap(["sh", "-c", command], cfg, [*own, *also], git_mounts(workspace), cache_key(workspace), dirs)
+    return wrap(argv, cfg, [*own, *also], git_mounts(workspace), cache_key(workspace), dirs)
 
 
 @functools.cache
