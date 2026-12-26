@@ -104,13 +104,37 @@ main:has(> .shell) { max-width:none; }
 .tag.off { color:var(--muted); background:var(--bg); }
 .tag.warn { color:var(--warn); background:var(--warn-soft); }
 
-/* Login */
-.login { max-width:440px; margin:12vh auto 0; padding:32px; text-align:center; }
+/* The pages outside the app: one card in the middle of the window */
+body:has(main > .login) { min-height:100vh; display:grid; align-items:center; padding:32px 16px; }
+body:has(main > .login) main { width:100%; }
+.login { max-width:440px; margin:0 auto; padding:32px; text-align:center; }
 .login .mark { display:block; width:160px; height:160px; margin:0 auto 18px; }
 .login h1 { font-size:24px; margin-bottom:8px; }
 .login .lead { color:var(--muted); margin-bottom:22px; }
 .login .alert { text-align:left; margin:0 0 16px; }
 .login .hint { margin-top:16px; }
+.login.wide { max-width:560px; }
+.login.wide .mark { width:88px; height:88px; margin-bottom:14px; }
+
+/* Who are you?: pick yourself, then each other one asks what to do with them */
+.people { display:grid; gap:12px; margin-bottom:20px; text-align:left; }
+.person { border:1px solid var(--line-strong); border-radius:var(--radius); overflow:hidden; transition:border-color .15s, background .15s; }
+.person:hover { border-color:var(--muted); }
+.person:has(.who input:checked) { border-color:var(--accent); background:var(--accent-soft); box-shadow:0 0 0 1px var(--accent); }
+.person:has(.who input:focus-visible) { box-shadow:var(--ring); }
+.who { position:relative; display:flex; align-items:center; gap:14px; margin:0; padding:16px; cursor:pointer; }
+.who input { position:absolute; opacity:0; pointer-events:none; }
+.avatar { flex:none; display:grid; place-items:center; width:46px; height:46px; border-radius:50%; font-size:16px; font-weight:650;
+          color:var(--accent); background:var(--accent-soft); }
+.person:has(.who input:checked) .avatar { color:var(--on-accent); background:var(--accent); }
+.who-text { flex:1; min-width:0; }
+.who-text b { display:block; font-size:15.5px; font-weight:600; }
+.who-text small { display:block; color:var(--muted); font-size:13.5px; font-weight:400; overflow-wrap:anywhere; }
+.has { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.you { visibility:hidden; color:var(--on-accent); background:var(--accent); }
+.person:has(.who input:checked) .you { visibility:visible; }
+.then { display:none; margin:0; padding:12px 16px 16px; border-top:1px solid var(--line); }
+.people:has(.who input:checked) .person:not(:has(.who input:checked)) .then { display:block; }
 
 /* Form controls */
 label { display:block; margin:14px 0; font-size:14px; font-weight:500; }
@@ -542,7 +566,7 @@ ul.features b { color:var(--text); font-size:14px; }
   .choices.three { grid-template-columns:1fr; }
   #run-form .actions .hint { flex-basis:100%; }
   .table:not(.scroll) th:nth-child(3), .table:not(.scroll) td:nth-child(3) { display:none; }  /* the project: the issue key says it */
-  .login { padding:24px 20px; margin-top:6vh; }
+  .login { padding:24px 20px; } .login.wide .mark { width:72px; height:72px; }
   .flow { flex-direction:column; gap:22px; }
   .flow li + li::before { content:"↓"; left:50%; top:-19px; transform:translateX(-50%); }
   .phases span:not(:has(b)) { display:none; }

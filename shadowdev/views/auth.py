@@ -24,25 +24,29 @@ def closed_page(nonce: str, theme: str = "", error: str = "") -> str:
 def people_page(people: list[User], csrf: str, nonce: str, theme: str = "", error: str = "") -> str:
     """Of the several people a team's database holds: which one is here, and what becomes of the others."""
     def person(user: User) -> str:
-        has = ", ".join([plural(len(user.jira_accounts), "issue tracker account"), plural(len(user.github_accounts), "code host account"),
-                         plural(len(user.claude_accounts), "AI account"), plural(len(user.subscriptions), "project")])
-        name = esc(user.display_name or f"Person {user.id}")
-        return f"""<fieldset class="settings"><legend>{name}</legend>
-  <p class="hint">{esc(user.email)}{" · " if user.email else ""}{has}</p>
-  <label class="choice"><input type="radio" name="me" value="{esc(user.id)}" required><span>This is me</span></label>
-  <label>If it is not <select name="other:{esc(user.id)}">{options(list(CHOICES.items()), None, "Choose…")}</select></label>
-</fieldset>"""
+        name = user.display_name or f"Person {user.id}"
+        has = [plural(n, what) for n, what in ((len(user.subscriptions), "project"), (len(user.jira_accounts), "issue tracker"),
+                                               (len(user.github_accounts), "code host"), (len(user.claude_accounts), "AI account")) if n]
+        initials = "".join(word[0] for word in name.split()[:2]).upper()
+        return f"""<div class="person">
+  <label class="who"><input type="radio" name="me" value="{esc(user.id)}" required>
+    <span class="avatar" aria-hidden="true">{esc(initials)}</span>
+    <span class="who-text"><b>{esc(name)}</b><small>{esc(user.email)}</small>
+      <span class="has">{"".join(f'<span class="tag off">{h}</span>' for h in has)}</span></span>
+    <span class="tag you">You</span></label>
+  <label class="then">And {esc(name)}? <select name="other:{esc(user.id)}">{options(list(CHOICES.items()), None, "Choose what to do…")}</select></label>
+</div>"""
     ask = confirm("Continue with these choices?", "What you chose to delete, and what is moved to you, can't be undone.", "Continue")
     return page("Who are you? · ShadowDev", f"""
-<section class="card login">
+<section class="card login wide">
+  {THEME_TOGGLE}
   {MARK}
   <h1>Who are you?</h1>
-  <p class="lead">ShadowDev now belongs to one person, and its database holds {len(people)}. Say which one you are, and what to do
-    with the others.</p>
+  <p class="lead">ShadowDev is now for one person, but {len(people)} are saved here. Pick yourself, then say what to do with the rest.</p>
   {alert(error)}
   <form method="post" action="/people" data-reload{ask}>{csrf_field(csrf)}
-{"".join(map(person, people))}
-<button>Continue</button></form>
+<div class="people" role="radiogroup" aria-label="Who are you?">{"".join(map(person, people))}</div>
+<button class="button block">Continue</button></form>
 </section>
 {script("app.js", nonce)}{script("theme.js", nonce)}""", theme)
 
