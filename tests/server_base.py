@@ -98,6 +98,10 @@ class QueueEnv(Env):
             time.sleep(0.02)
         self.fail("timed out")
 
+    def wait_until_idle(self, pool):
+        # A run's status is saved a moment before the queue lets go of its issues.
+        self.wait_for(lambda: pool.load() == (0, 0))
+
 
 class WebTest(Env):
     """Drives the real HTTP server through Jira OAuth sign-in, accounts and projects. Atlassian,

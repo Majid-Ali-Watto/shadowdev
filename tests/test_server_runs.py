@@ -88,6 +88,7 @@ class RunQueueTest(QueueEnv):
         self.wait_for(done)
         self.assertEqual(peak[0], 5)
         self.assertEqual(sorted(r["issue_key"] for r in self.runs.recent(me)), [f"MAR-{n}" for n in range(1, 7)])
+        self.wait_until_idle(pool)
         self.assertIsNone(pool.submit(self.market, ["MAR-1"], me))  # finished, so it can run again
         self.wait_for(done)
 
@@ -122,7 +123,7 @@ class RunQueueTest(QueueEnv):
         with self.assertLogs("shadowdev", "INFO") as logs:
             pool.submit(self.market, ["MAR-1", "MAR-2"], me)
             pool.start()
-            self.wait_for(lambda: any("===== END =====" in line for line in logs.output))
+            self.wait_for(lambda: any("(MAR-1, MAR-2) finished" in line for line in logs.output))
         self.assertRegex("\n".join(logs.output), r"===== END ===== run \d+ \(MAR-1, MAR-2\) finished after [\d.ms]+")
 
     def test_the_same_key_on_two_sites_runs_at_once(self):
@@ -411,6 +412,7 @@ class NeverRunTest(QueueEnv):
         pool = self.pool(fake_process_factory([]))
         self.assertIsNone(pool.submit(self.market, ["MAR-1"], me, automatic=True, never_run=True))
         self.wait_for(lambda: self.runs.recent(me)[0]["status"] == "done")
+        self.wait_until_idle(pool)
         self.assertEqual(pool.submit(self.market, ["MAR-1"], me, automatic=True, never_run=True), "already run before")
         self.assertIsNone(pool.submit(self.market, ["MAR-1"], me, automatic=True))  # updated since: new work
         self.wait_for(lambda: all(r["status"] == "done" for r in self.runs.recent(me)))
@@ -492,6 +494,7 @@ class SequenceTest(QueueEnv):
         self.wait_for(lambda: self.runs.recent(me)[0]["status"] == "done")
         (row,) = held.waiting()
         self.assertEqual((row["kind"], row["branch"], row["run_id"]), ("prs", "MAR-1", self.runs.recent(me)[0]["id"]))
+        self.wait_until_idle(pool)
         # Run again before its hours: what it leaves replaces what the run before left.
         self.assertIsNone(pool.submit(self.market, ["MAR-1"], me))
         self.wait_for(lambda: len(holds) == 2 and self.runs.recent(me)[0]["status"] == "done")
@@ -542,6 +545,7 @@ class StopAndPauseTest(QueueEnv):
         self.wait_for(lambda: started)
         self.assertEqual(pool.stop_runs(me), 1)
         self.wait_for(lambda: self.runs.recent(me)[0]["status"] == "stopped")
+        self.wait_until_idle(pool)
         self.assertEqual(pool.stop_runs(me), 0)
 
     def test_a_failed_or_stopped_issue_is_not_started_again_automatically(self):
@@ -554,7 +558,7 @@ class StopAndPauseTest(QueueEnv):
         pool = self.pool(failing)
         self.assertIsNone(pool.submit(self.market, ["MAR-1", "MAR-2"], me, automatic=True))
         self.wait_for(lambda: self.runs.recent(me)[0]["status"] == "failed")
-        self.wait_for(lambda: pool.submit(self.market, ["MAR-3"], me) is None)  # the worker is free again
+        self.wait_until_idle(pool)
         self.assertIn("the last run of MAR-2 failed", pool.submit(self.market, ["MAR-2"], me, automatic=True))
         self.assertIsNone(pool.submit(self.market, ["MAR-22"], me, automatic=True))  # another issue
         self.assertIsNone(pool.submit(self.market, ["MAR-2"], me))  # by hand
@@ -582,6 +586,7 @@ class StopAndPauseTest(QueueEnv):
         self.assertIsNone(pool.submit(self.market, ["MAR-1"], me))
         self.wait_for(lambda: self.runs.recent(me)[0]["status"] == "question")
         self.assertEqual(self.runs.asked(me, self.market.id, ["MAR-1", "MAR-2"]), {"MAR-1": ["Keep the old API?"]})
+        self.wait_until_idle(pool)
         self.assertIsNone(pool.submit(self.market, ["MAR-1"], me, note="MAR-1: yes, keep it."))
         self.wait_for(lambda: self.runs.recent(me)[0]["status"] == "done")
         self.assertEqual(seen, [("", {}), ("MAR-1: yes, keep it.", {"MAR-1": ["Keep the old API?"]})])
