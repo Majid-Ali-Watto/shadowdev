@@ -205,7 +205,8 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
     (`Request.on_this_computer`), whatever the public address or a DNS name says. Only `/webhook`, `/mcp`, `/health` and `/metrics`
     answer elsewhere. A link that opens it works once, for 5 minutes, and is stored as a hash; only the command line makes one.
   - `data/secret.key` is `600`, never logged, shown, copied into a backup or into the Docker image.
-  - Several people in a database: nothing of anyone's is merged or deleted before the page's answer (`services/people.py`).
+  - Several people in a database: nothing of anyone's is merged or deleted, and nothing runs (`subscriptions.UNDECIDED`
+    counts as paused), before the page's answer (`services/people.py`).
 - Every automation is a switch in `models.settings.Settings`, per subscription, checked where it acts
   (pipeline, review, services.reviews, webhook, poller) through `actor.settings`. A new automation
   gets a switch, a line in `views/projects.SWITCHES`, and a test with it off.

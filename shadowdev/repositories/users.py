@@ -13,7 +13,7 @@ from ..models.limits import Limits
 from ..models.messenger import SLACK, TEAMS
 from ..models.user import ChatAccount, ClaudeAccount, GitHubAccount, JiraAccount, Site, SlackAccount, User
 from .database import Database
-from .subscriptions import SubscriptionRepository, pass_ownership, subscription_of
+from .subscriptions import UNDECIDED, SubscriptionRepository, pass_ownership, subscription_of
 
 log = logging.getLogger("shadowdev")
 
@@ -51,8 +51,7 @@ class UserRepository:
     def owner_unknown(self) -> bool:
         """Whether several people are in the database, and which of them is here was not said yet."""
         with closing(self.db.connect()) as conn:
-            count, owners = conn.execute("SELECT COUNT(*), COALESCE(SUM(owner), 0) FROM users").fetchone()
-        return count > 1 and not owners
+            return bool(conn.execute(f"SELECT {UNDECIDED}").fetchone()[0])  # noqa: S608 (a constant)
 
     def merge(self, user_id: int, other_id: int) -> None:
         """Everything of the other user becomes this one's, and the other is gone. What both have (the same code host
@@ -277,10 +276,11 @@ class UserRepository:
             return [user for row in rows if (user := self._loaded(conn, row))]
 
     def timings(self) -> dict[int, tuple[bool, Limits]]:
-        """Each developer's (paused, limits), read without loading or decrypting their accounts."""
+        """Each developer's (paused, limits), paused too while it is not known who is here: read without loading or
+        decrypting their accounts."""
         with closing(self.db.connect()) as conn:
-            return {row["id"]: (bool(row["paused"]), Limits.from_json(row["limits"]))
-                    for row in conn.execute("SELECT id, paused, limits FROM users")}
+            rows = conn.execute(f"SELECT id, paused OR {UNDECIDED} AS paused, limits FROM users").fetchall()  # noqa: S608 (a constant)
+            return {row["id"]: (bool(row["paused"]), Limits.from_json(row["limits"])) for row in rows}
 
     def _loaded(self, conn: sqlite3.Connection, row: sqlite3.Row) -> User | None:
         """The developer, or None when one of their stored tokens cannot be decrypted (another key
@@ -316,7 +316,8 @@ class UserRepository:
                        for s in conn.execute("SELECT * FROM slack_accounts WHERE user_id = ? ORDER BY id", (uid,)))
         c = conn.execute("SELECT * FROM chat_accounts WHERE user_id = ?", (uid,)).fetchone()
         chat = ChatAccount(self.db.decrypt(c["url"]), bool(c["lost"])) if c else None
-        return User(uid, row["display_name"], row["email"], bool(row["paused"]), jira, github, claude, subs, slacks,
+        paused = bool(row["paused"] or conn.execute(f"SELECT {UNDECIDED}").fetchone()[0])  # noqa: S608 (a constant)
+        return User(uid, row["display_name"], row["email"], paused, jira, github, claude, subs, slacks,
                     Limits.from_json(row["limits"]), chat)
 
     def set_paused(self, user_id: int, paused: bool) -> None:

@@ -149,7 +149,7 @@ webhook or by polling (ShadowDev's own comment about the failure updates the iss
 otherwise start it again each time): start it again with **Run issues now**.
 
 **A database from when ShadowDev served a team** can hold several people. The page asks first which one is here, and what to do
-with the others; nothing runs or is deleted for them by itself.
+with the others; until that is said, nothing runs for any of them, and nothing is deleted.
 
 **The MCP server** (`POST /mcp`, for an AI client you add with its token) is read only. There is
 one token, made on the Accounts tab: it is shown once, stored only as a SHA-256 hash, and replaced or revoked there. It

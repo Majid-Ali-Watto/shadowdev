@@ -1,8 +1,11 @@
 """Whose ShadowDev it is: a database from a team holds several people, and the page asks which one is here and what
 becomes of the others. Also the IDs read from forms and URLs."""
+import dataclasses
 import unittest
+from unittest import mock
 
-from shadowdev.services import accounts
+from shadowdev.models.settings import Settings
+from shadowdev.services import account_checks, accounts
 from shadowdev.services.errors import UserError
 from tests.helpers import HOME, OFFICE, add_developer, add_project, join
 from tests.server_base import ME_HOME, WebTest
@@ -14,6 +17,7 @@ class PeopleTest(WebTest):
         self.me_id, self.other = self.developer(), add_developer(self.users, ME_HOME, sites=(HOME,))
         self.side = add_project(self.projects, self.other, "side", ["SIDE"], site=HOME)
         join(self.users, self.other, self.side, ME_HOME)
+        self.users.set_owner(0)  # as after the upgrade of a team's database
 
     def open(self):
         self.request("GET", f"/open?key={self.sessions.create_link()}")
@@ -34,6 +38,20 @@ class PeopleTest(WebTest):
         self.pool.load.return_value = (1, 0)
         self.assertIn("Runs are in progress", self.decide(**{f"_{self.other}": "delete"})[2])
         self.assertEqual(len(self.users.all()), 2)
+
+    def test_nothing_runs_for_anyone_until_it_is_said(self):
+        sub = self.users.get(self.other).subscriptions[self.side.id]
+        self.users.subscriptions.subscribe(self.other, dataclasses.replace(sub, settings=Settings(release_moves=True)))
+        self.assertEqual([paused for paused, _ in self.users.timings().values()], [True, True])  # what every loop asks
+        self.assertTrue(all(u.paused for u in self.users.all()))  # and webhooks, runs and messages
+        self.assertEqual(self.users.subscriptions.releasing(), [])
+        with mock.patch.object(account_checks, "forge") as forge:
+            self.app.account_checks.check()
+            forge.assert_not_called()
+        self.open()
+        self.decide(**{f"_{self.other}": "keep"})
+        self.assertEqual({uid: paused for uid, (paused, _) in self.users.timings().items()}, {self.me_id: False, self.other: True})
+        self.assertFalse(self.users.get(self.me_id).paused)
 
     def test_me_too_moves_everything(self):
         self.open()

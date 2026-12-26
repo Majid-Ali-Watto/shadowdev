@@ -93,14 +93,18 @@ class SubscriptionRepository:
         subscriptions that move released tickets, of developers not paused: read without decrypting
         anything, so the releases loop can see what is due before it loads anyone."""
         with closing(self.db.connect()) as conn:
-            rows = conn.execute("SELECT s.user_id, s.project_id, s.settings, s.released_at FROM subscriptions s "
-                                "JOIN users u ON u.id = s.user_id WHERE u.paused = 0").fetchall()
+            rows = conn.execute("SELECT s.user_id, s.project_id, s.settings, s.released_at FROM subscriptions s "  # noqa: S608 (a constant)
+                                f"JOIN users u ON u.id = s.user_id WHERE u.paused = 0 AND NOT {UNDECIDED}").fetchall()
         result = []
         for user_id, project_id, settings, released_at in rows:
             chosen = Settings.from_json(settings)
             if chosen.release_moves:
                 result.append((user_id, project_id, float(chosen.release_hours), released_at or 0.0))
         return result
+
+
+# Several people, and it was not said yet which one is here (services/people.py): nothing runs for any of them until then.
+UNDECIDED = "((SELECT COUNT(*) FROM users) > 1 AND NOT EXISTS (SELECT 1 FROM users WHERE owner))"
 
 
 def pass_ownership(conn: sqlite3.Connection, user_id: int, project_id: int | None = None) -> None:

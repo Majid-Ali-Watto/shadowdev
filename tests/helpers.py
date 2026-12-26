@@ -30,12 +30,14 @@ def repo(name: str, test: str | None = "true", owner: str = "acme") -> Repo:
 def add_developer(users: UserRepository, account_id: str, sites=(OFFICE,), github: str | None = "gh",
                   claude: str | None = "sk-ant-oat01-x", user_id: int | None = None) -> int:
     """A developer with the Jira account `account_id` (or that one connected to `user_id`), with a
-    GitHub and a Claude account labelled after it."""
+    GitHub and a Claude account labelled after it. The first one is the owner."""
     uid = users.save_jira_account(user_id, account_id, account_id, f"{account_id}@x", list(sites), TOKEN)
     if github:
         users.save_github(uid, account_id, github, account_id, account_id, f"{account_id}@x")
     if claude:
         users.save_claude(uid, account_id, claude, f"key-{account_id}")
+    if users.owner_unknown():
+        users.set_owner(min(users.ids()))
     return uid
 
 

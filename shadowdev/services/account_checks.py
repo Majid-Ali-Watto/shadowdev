@@ -168,6 +168,8 @@ class AccountChecker:
         """Show every developer's GitHub tokens that are still used to GitHub, and tell them of the
         ones that expire soon."""
         now = time.time() if now is None else now
+        if self.users.owner_unknown():
+            return
         for user in self.users.all():
             for account in user.github_accounts:
                 if account.lost or REFUSALS.blocked(key(account.token)):
