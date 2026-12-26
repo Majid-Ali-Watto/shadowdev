@@ -1,4 +1,4 @@
-"""What the server's metrics hold, read by GET /metrics (monitoring) and by the Metrics tab (the admins). Built by
+"""What the server's metrics hold, read by GET /metrics (monitoring) and by the Metrics tab. Built by
 services/metrics.py. Counts only: nothing of what a run was about, and no developer, project or issue."""
 from dataclasses import dataclass, field
 

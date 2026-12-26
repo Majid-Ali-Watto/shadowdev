@@ -14,6 +14,9 @@ ISSUE = ("id identifier title description priorityLabel updatedAt assignee { id 
 
 
 class Linear(TrackerClient):
+    def _headers(self) -> dict:
+        return {"Authorization": self._token}  # a personal API key goes as it is
+
     def _ask(self, query: str, **variables) -> dict:
         def call() -> dict:
             answer = request_json("POST", API, self._headers(), {"query": query, "variables": variables}, "Linear") or {}

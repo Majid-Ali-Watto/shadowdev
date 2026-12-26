@@ -1,5 +1,5 @@
 """Polling Jira for new assignments, for machines Jira's webhooks can't reach (a laptop), for the
-developers who turned it on (Limits.jira_polling). Every Limits.jira_poll_minutes, for each project
+developers who have it on (Limits.jira_polling). Every Limits.jira_poll_minutes, for each project
 such a developer joined, it asks Jira, as the Jira account of that subscription, for the project's unresolved issues assigned to that
 account and updated since the last poll, and queues the ones of a type the developer automates.
 Like a webhook, a repeat is harmless: an issue already queued, running or handled is skipped."""
@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 
 from ..automation import rules
-from ..clients.atlassian import AtlassianOAuth, JiraAccessLost
+from ..clients.atlassian import JiraAccessLost
 from ..clients.rest import HTTPError
 from ..clients.trackers import jira_client
 from ..models.project import Project
@@ -37,10 +37,9 @@ def _updated(fields: dict) -> float:
 
 
 class Poller:
-    def __init__(self, users: UserRepository, projects: ProjectRepository, oauth: AtlassianOAuth, queue: RunQueue):
+    def __init__(self, users: UserRepository, projects: ProjectRepository, queue: RunQueue):
         self.users = users
         self.projects = projects
-        self.oauth = oauth
         self.queue = queue
 
     def start(self) -> None:
@@ -95,7 +94,7 @@ class Poller:
         jql = Query(f'project in ({keys}) AND assignee = currentUser() AND statusCategory != Done '
                     f'AND (updated >= "-{minutes}m"{sprint}) ORDER BY updated ASC',
                     sorted(project.jira_projects), mine=True, minutes=minutes)
-        jira = jira_client(self.oauth, self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
+        jira = jira_client(self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
         issues = jira.search(jql, ["*navigable"], MAX_ISSUES)  # its sprint field's ID differs per site
         if len(issues) == MAX_ISSUES:
             log.warning("polling %s for %s: more than %d issues match; the most recently updated are left out", project.name,

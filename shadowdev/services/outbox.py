@@ -11,7 +11,6 @@ import time
 from collections.abc import Callable
 
 from ..automation.pipeline import ask_for_review, ask_for_reviews, open_prs
-from ..clients.atlassian import AtlassianOAuth
 from ..clients.forges import forge
 from ..clients.messengers import messenger
 from ..clients.rest import HTTPError
@@ -57,13 +56,12 @@ class Holding:
 
 class Outbox:
     def __init__(self, users: UserRepository, projects: ProjectRepository, runs: RunRepository,
-                 reviews: ReviewRepository, held: HeldRepository, oauth: AtlassianOAuth):
+                 reviews: ReviewRepository, held: HeldRepository):
         self.users = users
         self.projects = projects
         self.runs = runs
         self.reviews = reviews
         self.held = held
-        self.oauth = oauth
         self._sending = threading.Lock()  # held while a developer's things are sent, so stopping waits for it
         self._closing = False
 
@@ -129,7 +127,7 @@ class Outbox:
         def client(service: str):
             if service not in clients:
                 clients[service] = forge(actor.github.host, actor.github.token) if service == "github" else jira_client(
-                    self.oauth, self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
+                    self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
             return clients[service]
 
         prs = [row for row in rows if row["kind"] == "prs"]

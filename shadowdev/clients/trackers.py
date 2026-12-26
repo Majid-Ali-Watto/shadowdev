@@ -1,6 +1,5 @@
 """The client of a project's issue tracker, by its site: Jira (clients/jira.py), or another of models/tracker.py. All have
 Jira's methods and answer in its shapes."""
-from collections.abc import Callable
 
 from ..models import tracker as sites
 from . import atlassian
@@ -15,16 +14,19 @@ CLIENTS: dict[str, type[TrackerClient]] = {"github": GitHubIssues, "gitlab": Git
                                            "azure": AzureBoards}
 
 
-def tracker_client(site: sites.Tracker, access_token: Callable[[], str], credential: str | None = None) -> TrackerClient:
-    return CLIENTS[site.kind](site, access_token, credential)
+def tracker_client(site: sites.Tracker, token: str, credential: str | None = None) -> TrackerClient:
+    return CLIENTS[site.kind](site, token, credential)
 
 
-def jira_client(oauth: atlassian.AtlassianOAuth, users, jira_account_id: int, cloud_id: str) -> Jira | TrackerClient:
+def jira_client(users, jira_account_id: int, cloud_id: str) -> Jira | TrackerClient:
     """The tracker on one site, acting as one of a developer's accounts there."""
+    url, token, scoped = users.jira_access(jira_account_id, cloud_id)
+    if not token or not url:
+        raise atlassian.JiraAccessLost("This issue tracker account has no working token: connect it again under Accounts")
+    credential = atlassian.jira_credential(jira_account_id)
     if sites.is_jira(cloud_id):
-        return atlassian.jira_client(oauth, users, jira_account_id, cloud_id)
-    site = sites.SITES.get(cloud_id)
-    app = oauth.others.get(site.host) if site else None
-    if not app:
-        raise HTTPError(f"{cloud_id} is not an issue tracker of this server any more (TRACKERS, OAUTH_APPS)", 400)
-    return tracker_client(site, atlassian.access_token(app, users, jira_account_id), atlassian.jira_credential(jira_account_id))
+        return atlassian.jira(url, cloud_id, token, scoped, credential)
+    site = sites.SITES.get(cloud_id) or sites.of(cloud_id)
+    if not site:
+        raise HTTPError(f"{cloud_id} is on a code host that ShadowDev no longer knows (Server tab)", 400)
+    return tracker_client(site, token, credential)

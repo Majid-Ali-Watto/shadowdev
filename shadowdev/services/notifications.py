@@ -39,16 +39,17 @@ class NotificationTests:
         """Send the developer the next test message of the project `way` ("slack", "email")."""
         now = time.time() if now is None else now
         project = self.projects.get(form_id(project_id) or 0)
-        sub = user.subscriptions.get(project.id) if project and project.cloud_id in user.sites else None
+        sub = user.subscriptions.get(project.id) if project else None
         if not sub or way not in WAYS:
-            raise UserError("Join the project first.")
+            raise UserError("Save the project's accounts first.")
         actor = user.actor(project.id)
         if not actor:
             raise UserError("Choose this project's code host and AI accounts first, and save.")
-        if way == "slack" and not (user.slack or user.chat):
+        slack = actor.slack
+        if way == "slack" and not (slack or user.chat):
             raise UserError("Connect Slack or another chat on the Accounts tab first.")
         if way == "email" and not self.cfg.smtp:
-            raise UserError("This server sends no email: its .env needs SMTP_HOST.")
+            raise UserError("No email is sent yet: give ShadowDev an SMTP server on the Server tab.")
         if way == "email" and not actor.email:
             raise UserError("None of your accounts shows an email: type one under Email me at, and save.")
         left = sub.tests_left(way, actor.email)
@@ -61,13 +62,13 @@ class NotificationTests:
         subject, slack_text, text, html = sample(project, n)
         if way == "slack":
             try:
-                if user.slack:
-                    messenger(user.slack).post(user.slack.user_id, slack_text)
+                if slack:
+                    messenger(slack).post(slack.user_id, slack_text)
                 else:
                     Webhook(user.chat.url).post(slack_text)
             except HTTPError as e:
                 log.warning("%s: could not send %s a test chat message: %s", project.name, user.display_name, e)
-                raise UserError(f"{user.slack.where} refused the message: connect it again on the Accounts tab?" if user.slack else
+                raise UserError(f"{slack.where} refused the message: connect it again on the Accounts tab?" if slack else
                                 "Your chat refused the message: save its webhook again on the Accounts tab?") from None
         elif not email_developer(actor, self.cfg, subject, text, project.name, html):
             raise UserError("The email could not be sent: the server log says why.")

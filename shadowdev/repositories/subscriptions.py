@@ -11,46 +11,28 @@ from ..models.user import MODES, Subscription
 from .database import Database
 
 
-class SoleMember(Exception):
-    """The developer owns the project and no other member is left to take it over."""
-
-
 class SubscriptionRepository:
     def __init__(self, db: Database):
         self.db = db
 
     def subscribe(self, user_id: int, sub: Subscription) -> None:
-        """Join the project, or change the accounts and settings of a membership already there."""
+        """Work on the project, or change the accounts and settings it has already."""
         if sub.mode not in MODES:
             raise ValueError(f"unknown mode {sub.mode!r}")
         with closing(self.db.connect()) as conn, conn:
             conn.execute(
-                "INSERT INTO subscriptions (user_id, project_id, jira_account_id, github_account_id, claude_account_id, mode, "
-                "base_branches, settings, joined) VALUES (?, ?, ?, ?, ?, ?, ?, ?, "
+                "INSERT INTO subscriptions (user_id, project_id, jira_account_id, github_account_id, claude_account_id, slack_account_id, "
+                "mode, base_branches, settings, joined) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "
                 "(SELECT COALESCE(MAX(joined), 0) + 1 FROM subscriptions)) "
                 "ON CONFLICT (user_id, project_id) DO UPDATE SET jira_account_id = excluded.jira_account_id, "
                 "github_account_id = excluded.github_account_id, claude_account_id = excluded.claude_account_id, "
-                "mode = excluded.mode, base_branches = excluded.base_branches, settings = excluded.settings",
-                (user_id, sub.project_id, sub.jira_account_id, sub.github_account_id, sub.claude_account_id, sub.mode,
+                "slack_account_id = excluded.slack_account_id, mode = excluded.mode, "
+                "base_branches = excluded.base_branches, settings = excluded.settings",
+                (user_id, sub.project_id, sub.jira_account_id, sub.github_account_id, sub.claude_account_id, sub.slack_account_id, sub.mode,
                  json.dumps(sub.base_branches), sub.settings.to_json()))
 
-    def leave(self, user_id: int, project_id: int) -> int | None:
-        """The developer leaves the project. If they own it, it passes to its longest-standing other
-        member, in the same transaction; returns that member's ID, or None when it was not theirs.
-        Raises SoleMember, and leaves everything as it was, when they own it and nobody else is a member."""
-        with closing(self.db.connect()) as conn, conn:
-            owner = conn.execute("SELECT owner_id FROM projects WHERE id = ?", (project_id,)).fetchone()
-            heir = None
-            if owner and owner[0] == user_id:
-                pass_ownership(conn, user_id, project_id)
-                heir = conn.execute("SELECT owner_id FROM projects WHERE id = ?", (project_id,)).fetchone()[0]
-                if heir == user_id:
-                    raise SoleMember(project_id)
-            conn.execute("DELETE FROM subscriptions WHERE user_id = ? AND project_id = ?", (user_id, project_id))
-        return heir if heir != user_id else None
-
     def unsubscribe(self, user_id: int, project_id: int) -> None:
-        """Remove the membership, without handing on what the developer owns (see leave)."""
+        """Forget the accounts and settings the developer runs the project with."""
         with closing(self.db.connect()) as conn, conn:
             conn.execute("DELETE FROM subscriptions WHERE user_id = ? AND project_id = ?", (user_id, project_id))
 
@@ -137,7 +119,7 @@ def pass_ownership(conn: sqlite3.Connection, user_id: int, project_id: int | Non
 def subscription_of(row: sqlite3.Row) -> Subscription:
     return Subscription(row["project_id"], row["jira_account_id"], row["github_account_id"], row["claude_account_id"],
                         row["mode"], json.loads(row["base_branches"]), Settings.from_json(row["settings"]),
-                        ReleaseReport.from_json(row["release_report"]), json_object(row["tests_sent"]))
+                        ReleaseReport.from_json(row["release_report"]), json_object(row["tests_sent"]), row["slack_account_id"])
 
 
 def json_object(text: str | None) -> dict:

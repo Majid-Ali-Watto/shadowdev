@@ -44,7 +44,7 @@ class WatcherTest(unittest.TestCase):
             self.asks_claude.append(claude)
 
         queue = mock.Mock(submit=submit)
-        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock(), queue)
+        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), queue)
         users, projects = self.app.users, self.app.projects
         self.me = add_developer(users, ME)
         pid = projects.save(Project(0, "marketplace", self.me, OFFICE.cloud_id, OFFICE.url, frozenset({"MAR"}), None,
@@ -90,7 +90,7 @@ class WatcherTest(unittest.TestCase):
         self.app.projects.save(dataclasses.replace(self.market, slack_channel=None))
         self.assertEqual(self.poll(), [])
         self.slack.history.assert_not_called()
-        self.app.users.remove_slack(self.me)  # nor, with a channel, a developer without Slack
+        self.app.users.remove_slack(self.me, self.app.users.get(self.me).slacks[0].id)  # nor, with a channel, a developer without Slack
         self.app.projects.save(self.market)
         self.assertEqual(self.poll(), [])
         self.slack.history.assert_not_called()

@@ -31,7 +31,7 @@ class SpendTest(unittest.TestCase):
         poll.start()
         self.addCleanup(poll.stop)
         self.cfg = make_cfg(Path(tempfile.mkdtemp()))
-        self.app = build_app(self.cfg, mock.Mock(), mock.Mock())
+        self.app = build_app(self.cfg, mock.Mock())
         self.uid = add_developer(self.app.users, "acc-majid")
         self.app.users.save_claude(self.uid, "personal", "sk-ant-oat01-y", "key-personal")
         self.office, self.personal = (str(claude_config_dir(self.cfg, a)) for a in self.user.claude_accounts)
@@ -101,7 +101,7 @@ class SpendTest(unittest.TestCase):
         self.cap("1")
         limits.SPEND.add(self.office, 2, self.now)
         self.app.runs.delete_finished(self.uid, [run])
-        build_app(self.cfg, mock.Mock(), mock.Mock())
+        build_app(self.cfg, mock.Mock())
         self.assertIsNotNone(limits.held(self.office, self.now))
 
     def test_only_ones_own_account_gets_a_cap_and_only_an_amount(self):

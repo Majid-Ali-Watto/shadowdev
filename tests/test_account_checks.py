@@ -29,7 +29,7 @@ REFUSED = HTTPError("GitHub GET /user -> 401: Bad credentials", 401)
 
 class Env(unittest.TestCase):
     def setUp(self):
-        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock(), None)  # installs the guard; the queue is not started
+        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), None)  # installs the guard; the queue is not started
         self.users = self.app.users
         self.me = add_developer(self.users, ME)  # GitHub token "gh"
         self.market = add_project(self.app.projects, self.me, "marketplace", ["MAR"])
@@ -113,16 +113,20 @@ class RefusedTokenTest(Env):
         (actor, _, subject, text, _), _ = self.emailed.call_args
         self.assertEqual(subject, "Slack stopped accepting your Slack token (T1)")
         user = self.users.get(self.me)
-        self.assertTrue(user.slack.lost)
+        self.assertTrue(user.slacks[0].lost)
         self.assertIn("Slack kept refusing your token (T1): save a new one under Accounts.", account_problems(user))
         self.users.save_slack(self.me, "xoxp-1", "U1", "T1")
-        self.assertFalse(self.users.get(self.me).slack.lost)
+        self.assertFalse(self.users.get(self.me).slacks[0].lost)
 
     def test_another_chats_token_is_named_as_its_own(self):
         self.users.save_slack(self.me, "mm-1", "u1", "Acme", "teams.microsoft.com")
+        user = self.users.get(self.me)
+        teams = next(s for s in user.slacks if s.host != "slack.com")
+        self.users.subscriptions.subscribe(self.me, dataclasses.replace(user.subscriptions[self.market.id], slack_account_id=teams.id))
         for _ in range(3):
             REFUSALS.refused(key("mm-1"))
-        self.assertIn("Teams stopped accepting your", self.emailed.call_args.args[2])
+        (said,) = self.told()  # in the other chat, which still works
+        self.assertIn("Teams kept refusing", said)
         self.assertIn("Teams kept refusing your token (Acme)", account_problems(self.users.get(self.me))[0])
 
     def test_runs_and_watching_skip_a_lost_account_and_restarts_keep_it_blocked(self):
@@ -137,7 +141,7 @@ class RefusedTokenTest(Env):
         self.assertEqual(self.app.queue._actor(self.market.id, self.me),
                          f"the GitHub token {ME} kept being refused (expired or revoked): save it again under Accounts")
         self.assertFalse(_watched(user, self.market.id))
-        build_app(self.app.cfg, mock.Mock(), mock.Mock())  # a restart
+        build_app(self.app.cfg, mock.Mock())  # a restart
         self.assertTrue(REFUSALS.blocked(key("gh")))
 
     def test_told_only_the_ways_chosen_for_failed_runs(self):

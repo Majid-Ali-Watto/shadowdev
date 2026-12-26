@@ -1,4 +1,4 @@
-"""The Projects tab: the projects on the developer's Jira sites, and joining them with their accounts."""
+"""The Projects tab: the developer's projects, the accounts each runs with, and how each is automated."""
 import time
 
 from ..config import Config
@@ -34,7 +34,7 @@ SWITCHES = (
         ("jira_comments", "Comment on the ticket", "The plan, or a bug's root cause when the project has no root "
                                                    "cause field; PR links, failures and questions"),
         ("jira_root_cause", "Fill the root cause field", "A bug's root cause goes into the project's root cause field"),
-        ("jira_fix_version", "Set the fix version", "Bugs get an unreleased version, as the project's owner chose"),
+        ("jira_fix_version", "Set the fix version", "Bugs get an unreleased version, as the project says"),
         ("release_moves", "Move complete tickets", "By the project's status rules (e.g. Ready for Release to Done), "
                                                    "once your ticket has what the rule checks. Off: only from Check now"),
     )),
@@ -65,35 +65,32 @@ NOTIFY_LABELS = (("slack", "In chat"), ("email", "By email"), ("both", "Chat and
 def projects_panel(cfg: Config, user: User, projects: list[Project], secrets: dict[int, str], hidden: str,
                    claude_usage: dict[int, tuple[str, bool]]) -> str:
     cards = "".join(project_card(user, p, hidden, secrets.get(p.id), cfg, claude_usage) for p in projects) or \
-        '<section class="card"><p class="muted">No projects on your Jira sites yet. Add the first one.</p></section>'
+        '<section class="card"><p class="muted">No projects yet. Add the first one: its repos, its Jira projects, and the accounts it runs with.</p></section>'
     return f"""
-<div class="row intro"><p class="muted">The projects on your Jira sites. Join one with the accounts it should use:
-  your office code host and AI accounts for work, your personal ones for your own.</p>
+<div class="row intro"><p class="muted">Each project runs with the accounts you choose for it: your office ones for
+  work, your personal ones for your own. An account can be in any number of projects.</p>
   <a class="button" href="/project">Add a project</a></div>
 {cards}"""
+
+
+def site_name(user: User, project: Project) -> str:
+    """Of a project whose issue tracker account is gone too."""
+    site = user.sites.get(project.cloud_id)
+    return site.name if site else project.site_url.removeprefix("https://")
 
 
 def project_card(user: User, project: Project, hidden: str, secret: str | None, cfg: Config,
                  claude_usage: dict[int, tuple[str, bool]]) -> str:
     sub = user.subscriptions.get(project.id)
-    site = user.sites[project.cloud_id].name
-    if not sub:
-        state = tag("not joined", False)
-    elif user.actor(project.id):
-        state = tag("joined", True)
-    else:
-        state = tag("choose accounts", False)
+    state = tag("ready", True) if user.actor(project.id) else tag("choose accounts", False)
     repos = ", ".join(f"{r.name} ({r.github})" for r in project.repos)
-    owner = ""
-    if project.owner_id == user.id:
-        owner = (f'<p class="muted">You own this project. <a href="/project?id={esc(project.id)}">Edit it</a>.</p>'
-                 + webhook_help(project, secret, cfg))
     return f"""<section class="card">
-  <div class="card-head"><h3>{esc(project.name)}</h3>{state}</div>
-  <p class="muted">{"Jira " if is_jira(project.cloud_id) else ""}{esc(", ".join(sorted(project.jira_projects)))} on {esc(site)} · repos {esc(repos)}</p>
-  {owner}
+  <div class="card-head"><h3>{esc(project.name)}</h3>{state}
+    <a class="button secondary small" href="/project?id={esc(project.id)}">Edit</a></div>
+  <p class="muted">{"Jira " if is_jira(project.cloud_id) else ""}{esc(", ".join(sorted(project.jira_projects)))} on {esc(site_name(user, project))} · repos {esc(repos)}</p>
+  {webhook_help(project, secret, cfg)}
   {_subscription_form(user, project, sub, hidden, _active_claude(user, sub, claude_usage), bool(cfg.smtp))}
-  {_release_checks(project, sub, hidden, bool(user.slack or user.chat)) if sub else ""}
+  {_release_checks(project, sub, hidden, bool(user.slacks or user.chat)) if sub else ""}
 </section>"""
 
 
@@ -122,6 +119,9 @@ def _subscription_form(user: User, project: Project, sub: Subscription | None, h
     `mail`: the server can send email."""
     jira = [(a.id, f"{a.display_name} ({a.email})" if a.email else a.display_name)
             for a in user.jira_accounts if a.can_reach(project.cloud_id)]
+    if not jira:
+        return (f'<p class="hint">Connect an issue tracker account of {esc(site_name(user, project))} on the '
+                '<a href="/?tab=accounts">Accounts</a> tab to work on it.</p>')
     jira_field = (f'<input type="hidden" name="jira_account_id" value="{esc(jira[0][0])}">' if len(jira) == 1 else
                   f'<label>Jira account <select name="jira_account_id">{options(jira, sub and sub.jira_account_id)}</select></label>')
     github = [(g.id, g.title) for g in user.github_accounts if g.host == project.host]
@@ -136,23 +136,24 @@ def _subscription_form(user: User, project: Project, sub: Subscription | None, h
         f'<label>{esc(r.name)} <input name="base:{esc(r.name)}" value="{esc(bases.get(r.name, ""))}"'
         f' placeholder="latest {esc(r.release_prefix)}*, else default" spellcheck="false" autocomplete="off"></label>'
         for r in project.repos)
-    ask = confirm(f"Leave {project.name}?", "Issues assigned to you there are no longer worked on, your runs there are "
-                  "stopped, and your settings for it are removed.", "Leave")
-    leave = (f'<button class="secondary" formaction="/project/leave" formnovalidate{ask}>Leave</button>'
-             if sub else "")
-    return f"""<form method="post" action="/project/join">{hidden}<input type="hidden" name="project_id" value="{esc(project.id)}">
+    chats = [(s.id, s.title) for s in user.slacks]
+    chat = user.slack_of(sub)
+    chat_field = (f'<label>Chat account <select name="slack_account_id">{options(chats, chat and chat.id)}</select></label>'
+                  if len(chats) > 1 else "")
+    return f"""<form method="post" action="/project/settings">{hidden}<input type="hidden" name="project_id" value="{esc(project.id)}">
 {jira_field}
 <div class="grid">
   <label>{esc(name_of(project.host))} account <select name="github_account_id" required>{options(github, sub.github_account_id if sub else one(github), "Choose…")}</select></label>
   <label>AI account <select name="claude_account_id" required>{options(claude, sub.claude_account_id if sub else one(claude), "Choose…")}</select></label>
+  {chat_field}
 </div>
 {active}
 <div class="field"><span class="label">Automate</span><div class="choices">{modes}</div></div>
 <details class="more"><summary>Base branches</summary>
   <fieldset><legend>Work is branched from here and the PR goes into it</legend>{branches}</fieldset></details>
 {_settings_fields(sub.settings if sub else Settings(), project, mail, user.email_for(sub) if sub else ("", ""),
-                  bool(user.slack or user.chat), sub)}
-<div class="actions"><button{confirm(f"Save your settings for {project.name}?", "Runs that start from now on use them.", "Save", danger=False) if sub else ""}>{"Save" if sub else "Join"}</button>{leave}</div>
+                  bool(user.slacks or user.chat), sub)}
+<div class="actions"><button{confirm(f"Save your settings for {project.name}?", "Runs that start from now on use them.", "Save", danger=False) if sub else ""}>Save</button></div>
 </form>"""  # noqa: S608
 
 
@@ -160,10 +161,10 @@ def _settings_fields(settings: Settings, project: Project, mail: bool = False,
                      email: tuple[str, str] = ("", ""), slack: bool = False, sub: Subscription | None = None) -> str:
     """The automation switches of a subscription, each on or off, its two choices, and, under
     review_for_me, the repos whose PRs are reviewed for the developer. `email`: (address, where it is
-    from) emails go to now (User.email_for), and `slack`: the developer connected Slack or another chat, both shown
+    from) emails go to now (User.email_for), and `slack`: Slack or another chat is connected, both shown
     under Tell me."""
     def switch(name: str, label: str, detail: str) -> str:
-        if not applies(name, project):  # kept as it is, for when the project's owner changes that
+        if not applies(name, project):  # kept as it is, for when the project changes that
             return f'<input type="hidden" name="set:{name}" value="on">' if getattr(settings, name) else ""
         return (f'<label class="choice"><input type="checkbox" name="set:{name}"{" checked" if getattr(settings, name) else ""}>'
                 f'<span>{esc(label)}<small>{esc(detail)}</small></span></label>'
@@ -204,7 +205,7 @@ def _settings_fields(settings: Settings, project: Project, mail: bool = False,
             + choice("notify_failures", "Runs that failed", "A run that ended in failure, with why, and a token Jira, "
                      "GitHub, Slack or Claude kept refusing. Runs you stop yourself are not reported.", NOTIFY_LABELS))
     missing = [w for w, ok in (("no chat is connected: connect Slack or another on the Accounts tab", slack),
-                               ("this server sends no email: its .env needs SMTP_HOST", mail)) if not ok]
+                               ("no email is sent: that needs an SMTP server on the Server tab", mail)) if not ok]
     note = "; ".join(missing)
     tell_hint = f'<p class="hint">Everything is on this page too. {esc(note[:1].upper() + note[1:])}{"." if note else ""}</p>'
     def branches(name: str, label: str, hint: str, example: str, suggest: str = "") -> str:
@@ -292,7 +293,7 @@ DAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 def _release_checks(project: Project, sub: Subscription, hidden: str, slack: bool) -> str:
     """The project's status rules, the last check of the developer's tickets against them, and
     checking now."""
-    rules = "".join(f"<li>{esc(r)}</li>" for r in project.status_rules) or "<li>None: its owner sets them</li>"
+    rules = "".join(f"<li>{esc(r)}</li>" for r in project.status_rules) or "<li>None: add them under Edit</li>"
     state = (f"On, every {esc(sub.settings.release_hours)} hours" if sub.settings.release_moves
              else "Off: only when you check now")
     return f"""<details class="more"><summary>Status rules · {state}</summary>
@@ -326,7 +327,7 @@ def _release_report(report: ReleaseReport | None) -> str:
 
 def _test_buttons(sub: Subscription | None, slack: bool, mail: bool, address: str) -> str:
     """Send a test Slack message or email, each up to MAX_TESTS times, to see how messages look. Only
-    once joined: they use the saved settings, not the form's."""
+    once saved: they use the saved settings, not the form's."""
     if not sub:
         return ""
     def button(way: str, what: str, ready: bool) -> str:
@@ -352,7 +353,7 @@ def _email_address(settings: Settings, project: Project, email: tuple[str, str])
     return f"""<div class="setting">
       <div class="setting-text"><label for="{field}">Email me at</label>
         <p class="hint" id="{field}-hint">{now} Empty: the email of this project's Jira account, else its GitHub
-          account's, else the one you signed in with.</p></div>
+          account's, else your first issue tracker account's.</p></div>
       <input id="{field}" type="email" name="set:notify_address" value="{esc(settings.notify_address)}"
         placeholder="{esc(fallback or "you@example.com")}" maxlength="{MAX_BRANCH_PATTERNS}" spellcheck="false"
         autocomplete="email" aria-describedby="{field}-hint">

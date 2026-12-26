@@ -1005,7 +1005,7 @@ class PipelineTest(unittest.TestCase):
         with mock.patch.object(pipeline, "send_mail") as send, self.assertLogs("shadowdev", "WARNING") as logs:
             self.assertEqual(self.run_pipeline([RIGHT_FIX], only=("app",))[0], "question")
         send.assert_not_called()
-        self.assertIn("the server has no SMTP account", "\n".join(logs.output))
+        self.assertIn("there is no SMTP server", "\n".join(logs.output))
         slack.post.assert_called_once()
 
     def test_a_fix_that_needs_more_than_the_chosen_repos_asks_the_developer_once(self):
@@ -1668,7 +1668,7 @@ Thanks"""))
             out = io.StringIO()
             with mock.patch.object(pipeline, "ClaudeSession", lambda cwd, env, **kw: FakeClaude(cwd, env, fixes, **kw)), \
                  self.local_github(), contextlib.redirect_stdout(out):
-                dryrun.dry_run(self.cfg, users, projects, None, ME, "Task", "Totals are wrong", "2 + 3 shows -1")
+                dryrun.dry_run(self.cfg, users, projects, None, "Task", "Totals are wrong", "2 + 3 shows -1")
             return out.getvalue()
 
         out = run([WRONG_FIX, RIGHT_FIX])

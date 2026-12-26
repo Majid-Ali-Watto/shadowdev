@@ -8,7 +8,6 @@ from urllib.parse import parse_qs, urlsplit
 
 from shadowdev.app import build_app
 from shadowdev.clients.jira import Jira
-from shadowdev.config import Config
 from shadowdev.models import limits, tracker
 from shadowdev.models.limits import Limits
 from shadowdev.models.user import Site
@@ -31,7 +30,7 @@ def issue(key, type_="Bug", assignee=ME, status="To Do", sprint=ACTIVE, updated=
 class PollerTest(unittest.TestCase):
     def setUp(self):
         self.queued = []
-        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock(),
+        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())),
                              mock.Mock(submit=lambda project, keys, uid, **kw: self.queued.append((project.name, keys, uid))))
         users, projects = self.app.users, self.app.projects
         self.me = add_developer(users, ME)
@@ -45,7 +44,7 @@ class PollerTest(unittest.TestCase):
         self.found = {ME: [], SARA: []}
         self.jqls = []
 
-        def client(oauth, users_, jira_account_id, cloud_id):
+        def client(users_, jira_account_id, cloud_id):
             account = next(a.account_id for u in users_.all() for a in u.jira_accounts if a.id == jira_account_id)
             jira = mock.Mock()
             jira.search.side_effect = lambda jql, fields, limit: self.jqls.append((account, jql)) or self.found[account]
@@ -116,7 +115,7 @@ class PollerTest(unittest.TestCase):
         add_developer(self.app.users, account, sites=(site,), github=None, claude=None, user_id=self.me)
         web = add_project(self.app.projects, self.me, "web", ["MARKET_FE"], site=site)
         join(self.app.users, self.me, web, account, github_login=ME, claude_label=ME)
-        self.app.users.set_limits(self.me, Limits())  # polling off: only Jira has webhooks to do without it
+        self.app.users.set_limits(self.me, Limits(jira_polling=False))  # only Jira has webhooks to do without it
         self.found[account] = [{**issue("MARKET_FE-3", assignee=account, status="Open"), "key": "MARKET_FE-3"}]
         self.app.poller.poll()
         self.assertEqual(self.queued, [("web", ["MARKET_FE-3"], self.me)])
@@ -126,7 +125,7 @@ class PollerTest(unittest.TestCase):
 
     def test_each_developer_polls_at_their_own_interval_or_not_at_all(self):
         self.app.users.set_limits(self.me, Limits(jira_polling=True, jira_poll_minutes=5))
-        self.app.users.set_limits(self.sara, Limits())  # polling off: the default
+        self.app.users.set_limits(self.sara, Limits(jira_polling=False))
         now = time.time()
         self.app.poller.poll(now)
         self.assertEqual(self.jqls, [(ME, self.jqls[0][1])])
@@ -144,7 +143,7 @@ class SearchTest(unittest.TestCase):
                       {"issues": [{"key": "A-2"}], "nextPageToken": "t1", "isLast": False},  # the same token again
                       {"issues": [{"key": "A-3"}], "isLast": True}])
         calls = []
-        jira = Jira("https://api.example/ex/jira/c", lambda: "tok")
+        jira = Jira("https://api.example/ex/jira/c", "Basic x")
         with mock.patch.object(jira, "_request", lambda method, path: calls.append(path) or next(pages)):
             self.assertEqual([i["key"] for i in jira.search("project = A", ["issuetype"])], ["A-1", "A-2"])
         query = parse_qs(urlsplit(calls[0]).query)
@@ -182,15 +181,6 @@ class LimitsTest(unittest.TestCase):
         cfg = make_cfg(Path(tempfile.mkdtemp())).for_run(Limits(claude_timeout_minutes=60, command_timeout_minutes=10.5,
                                                                 max_fix_attempts=4))
         self.assertEqual((cfg.claude_timeout_seconds, cfg.command_timeout_seconds, cfg.max_fix_attempts), (3600, 630, 4))
-
-    @mock.patch("shadowdev.config.shutil.which", return_value="/usr/bin/tool")  # as if installed: CI has no claude
-    def test_env_keys_moved_to_settings_are_ignored_with_a_warning(self, _which):
-        env = {"JIRA_SITES": "https://a.atlassian.net", "ATLASSIAN_CLIENT_ID": "a", "ATLASSIAN_CLIENT_SECRET": "b",
-               "SHADOWDEV_SECRET_KEY": "d", "MAX_PARALLEL_RUNS": "9", "JIRA_POLLING": "true"}
-        with self.assertLogs("shadowdev", "WARNING") as logs:
-            cfg = Config.from_env(env)
-        self.assertIn("JIRA_POLLING, MAX_PARALLEL_RUNS", logs.output[0])
-        self.assertEqual(cfg.max_fix_attempts, 3)
 
 
 if __name__ == "__main__":

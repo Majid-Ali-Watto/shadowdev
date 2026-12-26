@@ -28,7 +28,7 @@ MINUTES_RE = re.compile(r"\d{1,4}(\.\d{1,2})?")  # up to two decimals: 0.25 is 1
 
 @dataclass(frozen=True)
 class Limits:
-    jira_polling: bool = False  # ask Jira for new assignments, for a machine its webhooks can't reach (a laptop)
+    jira_polling: bool = True  # ask Jira for new assignments: its webhooks can't reach most people's machines
     desktop_notifications: bool = True  # say on the desktop ShadowDev runs on that a run ended (clients/desktop.py)
     slack_commands: bool = False  # read their Slack messages to themselves for commands (services/slack_commands.py)
     jira_poll_minutes: float = 15  # how often; a project's first poll looks back this far

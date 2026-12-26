@@ -83,9 +83,10 @@ def _watched(user: User, project_id: int) -> bool:
     return bool(actor and actor.settings.watches_prs and not user.lost_account(project_id))
 
 
-def _reviews_for(user: User, project_id: int) -> bool:
-    actor = user.actor(project_id)
-    return bool(actor and actor.settings.review_for_me)
+def _reads(user: User, project_id: int, channel: str) -> bool:
+    """Whether this channel is read for PRs to review, with the chat account of the project."""
+    actor, slack = user.actor(project_id), user.slack_in(project_id)
+    return bool(actor and actor.settings.review_for_me and slack and not slack.lost and slack.is_on(channel))
 
 
 class ReviewWatcher:
@@ -118,7 +119,6 @@ class ReviewWatcher:
         timings = self.users.timings()
         github = self._due("github", timings, now, due_only, lambda limits: limits.github_poll_minutes * 60)
         slack = self._due("slack", timings, now, due_only, lambda limits: limits.slack_poll_minutes * 60)
-        slack = {uid: u for uid, u in slack.items() if not (u.slack and u.slack.lost)}  # not sent again (refusals.py)
         self._watch_prs(github, now)
         self._read_slack(slack, now)
 
@@ -187,7 +187,8 @@ class ReviewWatcher:
         """Whether a PR's reviewers are due a reminder, if nobody has reviewed it: it was asked for in
         Slack the developer's hours ago, and they were not reminded in the last day, nor too often. Only
         within the developer's working hours: one due outside them is due once they begin."""
-        if not (settings.remind_reviewers and user.slack and user.slack.is_on(row["slack_channel"]) and row["slack_ts"]
+        slack = user.slack_in(row["project_id"])
+        if not (settings.remind_reviewers and slack and slack.is_on(row["slack_channel"]) and row["slack_ts"]
                 and row["reminders"] < MAX_REMINDERS and settings.at_work(now)):
             return False
         try:
@@ -211,7 +212,7 @@ class ReviewWatcher:
         prs = [f"• {link(pr_url(row['github'], row['number']))}" for row, _ in rows]
         ask = f"{reviewers} A gentle reminder: {'this PR is' if len(rows) == 1 else 'these PRs are'} still waiting for a review."
         try:
-            messenger(user.slack).post(channel, "\n".join([ask.lstrip(), *prs, "Thanks"]), ts)
+            messenger(user.slack_in(rows[0][0]["project_id"])).post(channel, "\n".join([ask.lstrip(), *prs, "Thanks"]), ts)
         finally:  # posted or not, not tried again before tomorrow
             for row, _ in rows:
                 self.reviews.pr_reminded(row["id"], now)
@@ -301,14 +302,12 @@ class ReviewWatcher:
         """The Slack channels of the projects, the threads of PRs asked again, and the review requests
         that were read, started: each for the developers whose Slack is due."""
         for user in slack.values():
-            if user.slack:
-                for p in self.projects.on_sites(list(user.sites)):
-                    if user.slack.is_on(p.slack_channel) and _reviews_for(user, p.id):
-                        _guarded(f"reading the Slack channel of {p.name} for {user.display_name}", self._read_channel, user, p, now)
+            for p in self.projects.on_sites(list(user.sites)) if user.slacks else ():
+                if _reads(user, p.id, p.slack_channel):
+                    _guarded(f"reading the Slack channel of {p.name} for {user.display_name}", self._read_channel, user, p, now)
         for row in self.reviews.in_state("commented", "failed"):
             user = slack.get(row["user_id"])
-            if user and user.slack and user.slack.is_on(row["channel"]) and row["rounds"] < MAX_ROUNDS \
-                    and _reviews_for(user, row["project_id"]):
+            if user and row["rounds"] < MAX_ROUNDS and _reads(user, row["project_id"], row["channel"]):
                 _guarded(f"reading the Slack thread of {row['github']}#{row['number']}", self._read_thread, row, user)
         for row in self.reviews.in_state("requested"):  # asked in Slack: started as Slack is read
             user = slack.get(row["user_id"])
@@ -323,8 +322,8 @@ class ReviewWatcher:
         seen = self.users.subscriptions.slack_seen(user.id, project.id)
         if not seen:  # the first look: only what is said from now on counts
             return self.users.subscriptions.mark_slack_seen(user.id, project.id, f"{now:.6f}")
-        slack, channel = messenger(user.slack), project.slack_channel
-        new = []  # all read before any is acted on: if Slack fails halfway, the next look reads them again
+        account, channel = user.slack_in(project.id), project.slack_channel
+        slack, new = messenger(account), []  # all read before any is acted on: if Slack fails halfway, the next look reads them again
         recent = slack.history(channel, RECENT_MESSAGES)
         for message in recent:
             ts = str(message.get("ts") or "")
@@ -339,11 +338,11 @@ class ReviewWatcher:
         for message in sorted(new, key=lambda m: float(m["ts"])):
             text, ts = str(message.get("text") or ""), str(message["ts"])
             thread = str(message.get("thread_ts") or ts)
-            if message.get("user") != user.slack.user_id:
+            if message.get("user") != account.user_id:
                 settings = user.actor(project.id).settings
-                asked = asked_prs(text, user.slack.user_id)
+                asked = asked_prs(text, account.user_id)
                 if not asked and thread != ts and thread in parents:  # mentioned later, in the thread
-                    asked = asked_in_reply(text, parents[thread], user.slack.user_id)
+                    asked = asked_in_reply(text, parents[thread], account.user_id)
                 for github, number in asked:
                     repo = repos.get(github.lower())
                     if repo and settings.reviews(repo.name):  # only the project's own repos, those chosen
@@ -355,9 +354,10 @@ class ReviewWatcher:
 
     def _read_thread(self, row, user: User) -> None:
         """Asked again in the thread of an earlier review: by mentioning the developer, or with words."""
-        for reply in messenger(user.slack).replies(row["channel"], row["ts"], row["last_ts"]):
+        account = user.slack_in(row["project_id"])
+        for reply in messenger(account).replies(row["channel"], row["ts"], row["last_ts"]):
             text = str(reply.get("text") or "")
-            if reply.get("user") != user.slack.user_id and (f"<@{user.slack.user_id}>" in text or asks_again(text)):
+            if reply.get("user") != account.user_id and (f"<@{account.user_id}>" in text or asks_again(text)):
                 self.reviews.request(user.id, row["project_id"], row["github"], row["number"], row["channel"], row["ts"],
                                      str(reply["ts"]))
                 log.info("%s#%d: %s was asked to review it again", row["github"], row["number"], user.display_name)
@@ -365,7 +365,7 @@ class ReviewWatcher:
 
     def _start_review(self, row, user: User, project: Project | None) -> None:
         repo = next((r for r in project.repos if r.github == row["github"]), None) if project else None
-        if not (repo and user.slack and user.actor(project.id) and user.actor(project.id).settings.reviews(repo.name)):
+        if not (repo and user.slack_in(project.id) and user.actor(project.id) and user.actor(project.id).settings.reviews(repo.name)):
             self.reviews.finish(row["id"], "closed")
             return self._react(row, user)
         number, thread, result = row["number"], (row["channel"], row["ts"]), {}
@@ -406,13 +406,14 @@ class ReviewWatcher:
     def _react(self, row, user: User) -> None:
         """The reaction on the message that asked for the review: 👀 while any of the PRs it asked
         the developer about waits or is reviewed; once none does, how they went."""
-        if not (user.slack and user.slack.is_on(row["channel"])):
+        account = user.slack_in(row["project_id"])
+        if not (account and account.is_on(row["channel"])):
             return
         states = [s for s in self.reviews.asked_with(user.id, row["channel"], row["last_ts"]) if s != "closed"]
         done = "requested" not in states
         outcome = (None if not done or not states else ALL_APPROVED if set(states) == {"approved"}
                    else SOME_FAILED if "failed" in states else SOME_COMMENTED)
-        slack, channel, ts = messenger(user.slack), row["channel"], row["last_ts"]
+        slack, channel, ts = messenger(account), row["channel"], row["last_ts"]
         try:  # a token without reactions:write (connected before they were used) only misses the reactions
             slack.react(channel, ts, REVIEWING, on=not done)
             if outcome:

@@ -52,7 +52,7 @@ class SweepTest(unittest.TestCase):
         first = socket.create_server(("127.0.0.1", 0))  # the first server, on the same address
         self.addCleanup(first.close)
         cfg = make_cfg(self.root.parent, port=first.getsockname()[1])
-        app = build_app(cfg, mock.Mock())
+        app = build_app(cfg)
         me = add_developer(app.users, "acc-majid")
         market = add_project(app.projects, me, "marketplace", ["MAR"])
         join(app.users, me, market, "acc-majid")

@@ -4,10 +4,10 @@
 
 What ShadowDev guards, what it treats as hostile, and how.
 
-What ShadowDev guards: every developer's code host, Jira, AI and chat tokens, the company's code, and
-the server itself. What it treats as hostile: the text of every Jira issue (anyone who can write
+What ShadowDev guards: your code host, Jira, AI and chat tokens, the company's code, and
+the computer it runs on. What it treats as hostile: the text of every Jira issue (anyone who can write
 or assign one), the code Claude writes from it, the dependencies `npm ci`/`uv` install, and the
-internet in front of the web page and webhook.
+internet in front of the webhook.
 
 **Claude** runs headless with `--restricted --strict-mcp-config` and only the
 Read/Glob/Grep/Edit/Write tools, which confines it to its workspace (verified: it refuses paths
@@ -20,8 +20,8 @@ the repos' instruction files are pointed out to it as text to read.
 **Another AI** (`automation/api_agent.py`) gets the same five tools and nothing else. They are ShadowDev's own
 (`automation/toolbox.py`), run in the sandbox by a process that has no secret: it writes only in the workspace, not at all
 when the request is only to read, refuses `.git` and every path or link that leads out, and is stopped after a minute per
-call. The API key stays in the server's process and goes only to the provider's address (built in, or listed by the admin
-in `AI_ENDPOINTS`), without following redirects. The conversation, which holds code, is kept in memory only. The provider sees the
+call. The API key stays in the server's process and goes only to the provider's address (built in, or added on the
+Server tab), without following redirects. The conversation, which holds code, is kept in memory only. The provider sees the
 tickets and the code its model reads, as Anthropic does with Claude.
 
 **The sandbox** ([bubblewrap](https://github.com/containers/bubblewrap)) runs the repos' setup and
@@ -31,7 +31,7 @@ test commands (code Claude wrote) and Claude. It is an allowlist:
 - the home directory is empty, except the toolchains (read-only) listed in `SANDBOX_HOME_TOOLS` and
   the package caches (writable) listed in `SANDBOX_HOME_CACHES`: no keys, browser profiles or other
   repos. The caches are **per project** (see Caches below)
-- of ShadowDev, only the run's own folders are visible: not `.env`, not the token database, not
+- of ShadowDev, only the run's own folders are visible: not the token database or its key, not
   other runs' code. A setup or test command can write only the folder it runs in (its clone, or a
   baseline or regression worktree) and its test report folder, each a mount it can't swap for a
   link; the run's other clones and its scratch folder, where ShadowDev writes its own files, are
@@ -75,8 +75,7 @@ the check above; fixes that don't pass are undone in the run's own clones, so no
 **Caches** are shared by a project's runs, never between projects: a command of one project's run
 can't write a package cache that another project's commands then execute. They live on the server
 in `~/.cache/shadowdev-sandbox/<project id>/` (one folder per cache, such as `.npm`), so the
-Docker image keeps them in its `.cache` volume. Members of one project still share its caches, as
-they share its repos; a developer who can change the code can already change what runs.
+Docker image keeps them in its `.cache` volume. 
 
 **Git** runs outside the sandbox, so every git command ignores hooks, `core.fsmonitor` and any
 global or system git config, and gets an environment without secrets. Each clone's git dir lives
@@ -88,24 +87,22 @@ moves a clone aside and plants a repository in its place stops the run, and noth
 from it. The code host's token reaches git through a credential helper that reads it from that command's
 environment and answers only for https and the repo's own host: it never appears in a URL, argv or git
 config, and a rewritten URL cannot send it elsewhere. Accounts and repos are only on hosts the server knows (github.com,
-gitlab.com, bitbucket.org, dev.azure.com, codeberg.org, gitea.com and `GIT_HOSTS`), and an account is only used for repos on its own host.
+gitlab.com, bitbucket.org, dev.azure.com, codeberg.org, gitea.com and those added on the Server tab), and an account is only used for repos on its own host.
 
-**Secrets** from `.env` are read into ShadowDev's config, never into its process environment, so
-nothing it starts inherits them. Developers' tokens are encrypted in the database with
-`SHADOWDEV_SECRET_KEY`, which protects copies of the database (backups); on the server itself the
-key sits next to it, so protecting the server account is what protects the tokens (see the
-[deployment checklist](ADMIN.md#deployment-checklist)). Each run uses only its assignee's tokens.
+**Secrets.** Tokens and the server's own settings are encrypted in the database with the key in `data/secret.key`, which the first
+start makes and only you can read. ShadowDev holds them in memory, never in its process environment, so nothing it starts
+inherits them. The key protects copies of the database (backups); on the computer itself it sits next to it, so protecting your
+user account is what protects the tokens (see [Keeping it safe](ADMIN.md#keeping-it-safe)). Each run uses only its project's accounts.
+Jira tokens go only to the site they were saved for (`*.atlassian.net`) and to `api.atlassian.com`.
 What Claude writes for people is checked before it is posted: an answer that holds a token-shaped
 string (`sk-ant-`, GitHub's `gh[pousr]_` and `github_pat_`, Slack's `xox[abpr]-`) or the developer's
 own AI token is unusable, and the AI is asked again without it. A chat webhook's address is stored, and guarded, like a token: only
 Teams', Discord's and Google Chat's own hosts are accepted, it is never shown again or logged, and messages sent there can't
 mention or link anyone through what a ticket says.
-**Other issue trackers and chats.** A tracker beside Jira is one the admin listed (`TRACKERS`), and signing in with it is its OAuth
-flow with a one-time state, never a pasted token; only members of the listed organization get in, checked each time they sign in,
-and for Microsoft only the people of the admin's own tenant. An account's email makes someone an admin only where the
-host is known to verify it (Atlassian, github.com, gitlab.com, linear.app, dev.azure.com). Issue text from them is as hostile
+**Other issue trackers and chats.** An account beside Jira is an access token of yours, sent only to the hosts built in and those
+added on the Server tab, which refuses to drop a host an account is still on. Issue text from them is as hostile
 as Jira's. A file of an issue is fetched only from the tracker's own hosts, without following redirects. Mattermost tokens go only
-to `CHAT_HOSTS`; for Teams the grant's refresh token is stored encrypted, and its access tokens are kept in memory. In both,
+to your servers on the Server tab; for Teams the grant's refresh token is stored encrypted, and its access tokens are kept in memory. In both,
 what a ticket says can't mention anyone.
 
 A token a platform keeps refusing (by default 3 times in a row, or for an hour) is never sent again
@@ -121,21 +118,19 @@ results remain: Jira comments, PRs, the run list. What a power loss or a killed 
 the server starts again, and a command it left running ends at its time limit. A dry run keeps its change for inspection until the
 next one.
 
-**The web page** uses Jira sign-in (OAuth with a one-time `state`), HttpOnly SameSite=Lax session
-cookies (a session lasts 7 days from when it was last used; the page refreshing its run list does
-not count as use), Secure (and HSTS) because `PUBLIC_URL` must be https (plain http only for localhost), CSRF
-tokens, an Origin check, a strict Content-Security-Policy, a 20 s request timeout, and at most 64
-connections handled at once (the live updates of Recent runs hold one each: at most 16, 3 per developer;
-a page refused one asks every few seconds instead). Connecting another Jira account is a CSRF-checked POST, and the OAuth
-state says what it is for, so another site can't attach an account to yours; an Atlassian account
-belongs to one ShadowDev account. Only sites in `JIRA_SITES` can sign in. Tokens are never shown
-back. A developer can queue only issues assigned to them (to the Jira account they joined that
-project with), and at most 10 runs of one project queued or running at a time
-(assignments that start by themselves don't count: they wait in the queue, however many).
+**The web page** belongs to whoever runs ShadowDev. It has no password: a command run as that user (`make open`, the desktop icon)
+makes a link that signs one browser in, works once and expires after minutes; only hashes of links and sessions are stored. A signed-in
+request is answered only when it was sent to `localhost` or `127.0.0.1`, so neither the public address of a tunnel nor a name another
+site points at this computer (DNS rebinding) opens the page: there, only the webhook, `/mcp`, `/health` and `/metrics` answer.
+Beside that: HttpOnly SameSite=Lax session cookies (90 days from when they were last used; the page refreshing its run list does
+not count as use), CSRF tokens, an Origin check, a strict Content-Security-Policy, a 20 s request timeout, and at most 64
+connections handled at once (the live updates of Recent runs hold one each: at most 16, 3 per person;
+a page refused one asks every few seconds instead). Tokens are never shown
+back. Only issues assigned to the Jira account of the project can be queued, and at most 10 runs of one project queued or running
+at a time (assignments that start by themselves don't count: they wait in the queue, however many). What another program of yours
+can do, it can do here too: it can read ShadowDev's files.
 
-**Projects** are visible only to developers who can reach their Jira site, and editable only by
-their owner, whose GitHub account must be able to push to every repo: the setup/test commands run
-on every member's runs, so changing them needs the access that changing the repos' code needs.
+**Projects** are saved only while their GitHub account can push to every repo: the setup and test commands run with it.
 Those commands also can't change what is committed (see [Test gate](ADMIN.md#test-gate-no-new-failures)).
 A test command that exits 0 but writes none of the JUnit reports the base branch's tests write fails
 the change too: a suite that was skipped does not pass.
@@ -153,12 +148,10 @@ delete its branch. An issue whose last run **failed or was stopped** is not star
 webhook or by polling (ShadowDev's own comment about the failure updates the issue, which would
 otherwise start it again each time): start it again with **Run issues now**.
 
-**Who can see what.** A developer sees only their own runs, logs, activity and Slack commands. The server's admin, who holds the
-database and its key, can read all of it already; three things make that easier to watch without widening it: `/metrics`
-(only with `METRICS_TOKEN`, counts only), the Metrics tab (only for the admins in `ADMIN_EMAILS`, the same counts)
-and the `audit` command (a command on the server, never a page; no run log or note). All are in ADMIN.md.
+**A database from when ShadowDev served a team** can hold several people. The page asks first which one is here, and what to do
+with the others; nothing runs or is deleted for them by itself.
 
-**The MCP server** (`POST /mcp`, for an AI client a developer adds with their own token) is read only. Each developer has
+**The MCP server** (`POST /mcp`, for an AI client you add with its token) is read only. There is
 one token, made on the Accounts tab: it is shown once, stored only as a SHA-256 hash, and replaced or revoked there. It
 expires after 30, 90 or 365 days (the developer's choice). Every request needs it, and a wrong, revoked, replaced or expired
 token gets 401. Its two tools list the developer's own runs and give one

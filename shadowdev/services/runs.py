@@ -4,7 +4,6 @@ import secrets
 
 from ..automation import rules
 from ..automation.pipeline import MAX_GROUP
-from ..clients.atlassian import AtlassianOAuth
 from ..clients.rest import HTTPError
 from ..clients.trackers import jira_client
 from ..models.run import RETRYABLE
@@ -21,12 +20,11 @@ MAX_DELAY_MINUTES = 240  # between issues run one after another
 
 
 class RunService:
-    def __init__(self, users: UserRepository, projects: ProjectRepository, oauth: AtlassianOAuth, queue: RunQueue,
+    def __init__(self, users: UserRepository, projects: ProjectRepository, queue: RunQueue,
                  runs: RunRepository):
         self.runs = runs
         self.users = users
         self.projects = projects
-        self.oauth = oauth
         self.queue = queue
 
     def live(self, user_id: int, seen: dict[int, int]) -> list[dict]:
@@ -83,7 +81,7 @@ class RunService:
         if project_id:
             mine = [p for p in mine if p.id == form_id(project_id)]
         if not mine:
-            raise UserError("Join a project first.")
+            raise UserError("Add a project first.")
         projects = {}
         for key in keys:
             matches = [p for p in mine if p.handles(key)]
@@ -106,7 +104,7 @@ class RunService:
         def assigned_problem(key: str) -> str | None:
             project, sub = projects[key], user.subscriptions[projects[key].id]
             actor = user.actor(project.id)
-            jira = jira_client(self.oauth, self.users, sub.jira_account_id, project.cloud_id)
+            jira = jira_client(self.users, sub.jira_account_id, project.cloud_id)
             try:
                 fields = jira.get_issue(key)["fields"]
             except HTTPError:

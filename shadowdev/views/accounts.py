@@ -4,25 +4,26 @@ import time
 from ..models import ai
 from ..models.forge import GITHUB_COM, HOSTS, name_of
 from ..models.messenger import HOSTS as CHATS
-from ..models.tracker import SITES
+from ..models.tracker import EXAMPLES, NAMES
 from ..models.user import User
 from ..repositories.mcp_tokens import DAYS, DEFAULT_DAYS
 from .components import card_head, confirm, esc, options, plural, remove_form, tag
 
 # What removing an account does, said before it is removed.
-REMOVING_JIRA = ("The projects you joined with it are left, the runs that use it are stopped, and the logs of your runs "
-                 "are deleted.")
+REMOVING_JIRA = ("The runs that use it are stopped, the automation settings of its projects are removed (each needs another "
+                 "account), and the logs of your runs are deleted.")
+REMOVING_CHAT = "Nothing is posted there or read for you any more. Projects that use it use your first other chat account."
 REMOVING = "The runs that use it are stopped. Projects that use it wait until you choose another {} account."
 
 
 def accounts_panel(user: User, hidden: str, claude_usage: dict[int, tuple[str, bool]], mcp_token: str = "",
-                   mcp_created: float = 0, mcp_expires: float = 0, server_url: str = "", jira: bool = True,
-                   teams: bool = False) -> str:
-    """`jira`, `teams`: the server has an app for Jira, for Teams."""
+                   mcp_created: float = 0, mcp_expires: float = 0, server_url: str = "", teams: bool = False) -> str:
+    """`teams`: there is an app for Teams."""
     return f"""
 <p class="muted intro">Connect each account you work with, e.g. a personal and an office one of each. Every
-  project you join says which ones it runs with.</p>
-{_jira_card(user, hidden, jira)}
+  project says which ones it runs with, and any number of projects can share one. ShadowDev needs an issue tracker, a code host
+  and an AI.</p>
+{_jira_card(user, hidden)}
 {_github_card(user, hidden)}
 {_claude_card(user, hidden, claude_usage)}
 {_ai_card(user, hidden, claude_usage)}
@@ -39,27 +40,30 @@ def _warning(text: str) -> str:
     return f' <span class="tag warn">{esc(text)}</span>' if text else ""
 
 
-def _connect(site: str, text: str, hidden: str) -> str:
-    return (f'<form method="post" action="/jira/connect" data-reload>{hidden}<input type="hidden" name="site" value="{esc(site)}">'
-            f'<button class="secondary">{esc(text)}</button></form>')
-
-
-def _jira_card(user: User, hidden: str, jira: bool = True) -> str:
-    removable = len(user.jira_accounts) > 1  # the account signed in with can't leave the developer without one
+def _jira_card(user: User, hidden: str) -> str:
     items = "".join(
         f'<li><span>{esc(a.display_name)}{f" <span class=muted>({esc(a.email)})</span>" if a.email else ""}'
-        f'{_warning("access lost: connect it again") if a.lost else ""}'
+        f'{_warning("connect it again, with an API token") if a.lost else ""}'
         f'<br><span class="muted">{esc(", ".join(s.name for s in a.sites) or "no site")}</span></span>'
-        f'{remove_form("/jira/remove", "jira_account_id", a.id, hidden, a.display_name, REMOVING_JIRA) if removable else ""}</li>'
+        f'{remove_form("/jira/remove", "jira_account_id", a.id, hidden, a.display_name, REMOVING_JIRA)}</li>'
         for a in user.jira_accounts)
-    connect = "" if user.jira_accounts and not jira else _connect("", "Connect another Jira account", hidden)
-    connect += "".join(_connect(cid, f"Connect {t.name}", hidden) for cid, t in SITES.items())
+    count = len(user.jira_accounts)
     return f"""<section class="card">
-  {card_head(1, "Jira" if not SITES else "Issue trackers", True, _count_tag(len(user.jira_accounts)))}
+  {card_head(1, "Issue trackers", bool(count), _count_tag(count))}
   <ul class="items">{items}</ul>
-  <div class="row">{connect}</div>
-  <p class="hint">ShadowDev reads the issues assigned to you and comments as you. Access renews itself;
-    if you revoke it {"at Atlassian" if not SITES else "there"}, connect the account again.</p>
+  <form method="post" action="/jira">{hidden}
+<div class="grid">
+  <label>Issue tracker <select name="tracker" required>{options([("jira", "Jira"), *NAMES.items()], "jira")}</select></label>
+  <label>Site <input name="tracker_site" required placeholder="https://acme.atlassian.net" spellcheck="false" autocomplete="off"></label>
+  <label>Email <span class="optional">Jira only</span> <input name="tracker_email" type="email" placeholder="you@acme.com" autocomplete="off"></label>
+  <label>API token <input name="tracker_token" type="password" required autocomplete="off"></label>
+</div>
+<p class="hint"><b>Jira:</b> make an API token at <b>id.atlassian.com → Security → API tokens</b>. It lasts a year at most:
+  then save a new one here.<br><b>Others:</b> the site is your organization, group, workspace or user there, like
+  {esc(EXAMPLES["github"])} or {esc(EXAMPLES["linear"])}, and the token one that reads and writes its issues.<br>ShadowDev reads the
+  issues assigned to this account and comments as it. Saving another site or token of an account adds to it.</p>
+<button>Save issue tracker account</button>
+  </form>
 </section>"""
 
 
@@ -188,14 +192,14 @@ def _mattermost_form(hidden: str) -> str:
 
 
 def _slack_card(user: User, hidden: str, teams: bool) -> str:
-    slack = user.slack
-    current = (f'<ul class="items"><li><span>{esc(slack.where)} · {esc(slack.team)} <span class="muted">member {esc(slack.user_id)}</span>'
-               f'{_warning("token was refused: save a new one") if slack.lost else ""}</span>'
-               f'<form method="post" action="/slack/remove"{confirm(f"Remove your {slack.where} account?", "Nothing is posted there or read for you any more: no review requests, reminders or reviews.", "Remove")}>{hidden}'
-               f'<button class="secondary small">Remove</button></form></li></ul>') if slack else ""
+    count = len(user.slacks)
+    items = "".join(
+        f'<li><span>{esc(s.where)} · {esc(s.team)} <span class="muted">member {esc(s.user_id)}</span>'
+        f'{_warning("token was refused: save a new one") if s.lost else ""}</span>'
+        f'{remove_form("/slack/remove", "slack_account_id", s.id, hidden, s.title, REMOVING_CHAT)}</li>' for s in user.slacks)
     return f"""<section class="card">
-  {card_head(5, "Slack, Mattermost or Teams (optional)", bool(slack), tag(slack.team if slack else "not connected", bool(slack)))}
-  {current}
+  {card_head(5, "Slack, Mattermost or Teams (optional)", bool(count), _count_tag(count))}
+  <ul class="items">{items}</ul>
   <form method="post" action="/slack">{hidden}
 <label>Slack user token <input name="slack_token" type="password" autocomplete="off" required placeholder="xoxp-…"></label>
 <p class="hint">For projects with a review channel: ShadowDev asks there for review of the PRs it opens, as you,
@@ -208,7 +212,8 @@ def _slack_card(user: User, hidden: str, teams: bool) -> str:
   </form>
   {_mattermost_form(hidden) if CHATS else ""}
   {TEAMS_FORM.format(hidden=hidden) if teams else ""}
-  <p class="hint">One of them at a time: connecting another replaces it.</p>
+  <p class="hint">Mattermost and Teams appear here once the Server tab has your Mattermost server or your app for Teams.
+    Each project says which of these accounts it uses.</p>
 </section>"""
 
 

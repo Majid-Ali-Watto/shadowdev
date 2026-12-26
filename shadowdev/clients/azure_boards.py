@@ -31,15 +31,18 @@ def as_html(text: str, mention) -> str:
 
 class AzureBoards(TrackerClient):
     def _call(self, method: str, path: str, body=None, version: str = "7.1", headers: dict | None = None):
-        client = Azure(self._access_token(), AZURE, bearer=True, credential=self._credential)
+        client = Azure(self._token, AZURE, credential=self._credential)
         return client._request(method, f"/{quote(self.site.path)}{path}", body, version, headers) or {}
 
+    def _headers(self) -> dict:
+        return Azure(self._token, AZURE)._headers
+
     def _who(self) -> dict:
-        me = Azure(self._access_token(), AZURE, bearer=True, credential=self._credential).identity(quote(self.site.path))
+        me = Azure(self._token, AZURE, credential=self._credential).identity(quote(self.site.path))
         return {"id": me["id"], "login": me["uniqueName"], "name": me["displayName"], "email": me["uniqueName"]}
 
     def is_member(self) -> bool:
-        """Whether the organization takes the account. Who can have one is up to the app's own tenant (clients/oauth.py)."""
+        """Whether the organization takes the account."""
         try:
             return bool(self._me()) and "value" in self._call("GET", "/_apis/projects?$top=1&stateFilter=wellFormed")
         except HTTPError as e:

@@ -1,9 +1,6 @@
 """Issue trackers beside Jira (models/tracker.py, clients/trackers.py): their keys, issues in Jira's shapes, and comments."""
 import json
-import tempfile
-import time
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from shadowdev.automation import rules
@@ -11,14 +8,10 @@ from shadowdev.clients import oauth, tracker, trackers
 from shadowdev.clients.azure_boards import as_html
 from shadowdev.clients.refusals import REFUSALS
 from shadowdev.clients.rest import HTTPError
-from shadowdev.config import _oauth_apps, _trackers
+from shadowdev.config import Config
 from shadowdev.models import tracker as sites
 from shadowdev.models.issue import PR_COMMENT_HEAD, QUESTIONS_HEAD, ROOT_CAUSE_HEAD, Issue, by_run, comments_of
 from shadowdev.models.project import Project, Repo
-from shadowdev.models.tokens import Tokens
-from shadowdev.repositories.database import Database
-from shadowdev.repositories.users import UserRepository
-from tests.helpers import make_cfg
 from tests.test_forges import Api
 
 HUB = sites.Tracker("github", "github.com", "acme")
@@ -45,21 +38,23 @@ class KeysTest(unittest.TestCase):
                           "https://linear.app/acme": "https://linear.app/acme/issue/MARKET_FE-12"}.items():
             self.assertEqual(sites.issue_url(site, "MARKET_FE-12"), url)
 
-    def test_what_the_admin_gives(self):
-        found = _trackers("github=https://github.com/acme, linear=https://linear.app/acme,gitlab=https://gitlab.com/acme/shop")
-        self.assertEqual([t.cloud_id for t in found], ["github:github.com/acme", "linear:linear.app/acme", "gitlab:gitlab.com/acme/shop"])
+    def test_a_site_as_typed(self):
+        for kind, url, cloud_id in (("github", "https://github.com/acme", "github:github.com/acme"),
+                                    ("linear", "https://linear.app/acme", "linear:linear.app/acme"),
+                                    ("gitlab", "https://gitlab.com/acme/shop", "gitlab:gitlab.com/acme/shop")):
+            site = sites.parse(kind, url)
+            self.assertEqual((site.cloud_id, sites.of(cloud_id)), (cloud_id, site))
         for bad in ("github=https://evil.com/acme", "github=http://github.com/acme", "github=https://github.com/a/b", "jira=https://x.com/a",
                     "gitlab=https://github.com/acme", "github=https://github.com/", "github=https://github.com/..", "github"):
-            with self.subTest(bad), self.assertRaises(SystemExit):
-                _trackers(bad)
+            kind, _, url = bad.partition("=")
+            self.assertIsNone(sites.parse(kind, url), bad)
 
-    def test_the_apps_people_sign_in_through(self):
-        self.assertEqual(_oauth_apps("github.com=id:s3cret,dev.azure.com=id:s:acme.com"),
-                         {"github.com": ("id", "s3cret", ""), "dev.azure.com": ("id", "s", "acme.com")})
+    def test_the_app_for_teams(self):
+        self.assertEqual(Config.from_settings({"TEAMS_APP": "id:s3cret:acme.com"}, secret_key="k").teams_app, ("id", "s3cret", "acme.com"))
         # Microsoft's shared tenants would let anyone in; the secret is in no error.
-        for bad in ("dev.azure.com=id:s3cret", "teams.microsoft.com=id:s3cret:common", "evil.com=id:s3cret", "github.com=:s3cret"):
+        for bad in ("id:s3cret", "id:s3cret:common", ":s3cret:acme.com"):
             with self.subTest(bad), self.assertRaises(SystemExit) as caught:
-                _oauth_apps(bad)
+                Config.from_settings({"TEAMS_APP": bad}, secret_key="k")
             self.assertNotIn("s3cret", str(caught.exception))
 
 
@@ -87,7 +82,7 @@ class Clients(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         REFUSALS.configure(lambda k: (3, 3600), lambda k: None)
-        return trackers.tracker_client(site, lambda: "tok", "jira:1")
+        return trackers.tracker_client(site, "tok", "jira:1")
 
     def sent(self, method: str) -> list[tuple]:
         return [(url, body) for m, url, body in self.api.sent if m == method]
@@ -283,38 +278,32 @@ class AzureBoardsTest(Clients):
 
 
 class GrantsTest(unittest.TestCase):
-    APP = oauth.OAuthApp("github", "github.com", "id", "s3cret", "http://localhost:8080/oauth/jira/callback")
+    APP = oauth.OAuthApp("id", "s3cret", "acme.com", "http://localhost:8080/oauth/callback")
 
     def test_where_the_browser_goes(self):
-        self.assertTrue(self.APP.authorize_url("st").startswith("https://github.com/login/oauth/authorize?client_id=id&"))
-        self.assertNotIn("s3cret", self.APP.authorize_url("st") + repr(self.APP))
+        url = self.APP.authorize_url("st")
+        self.assertTrue(url.startswith("https://login.microsoftonline.com/acme.com/oauth2/v2.0/authorize?client_id=id&"))
+        self.assertNotIn("s3cret", url + repr(self.APP))
 
     def test_tokens(self):
-        with mock.patch.object(oauth, "request_form", return_value={"access_token": "a"}) as sent:
-            self.assertEqual(self.APP.exchange("c0de"), Tokens("a", "", oauth.NEVER))
-        self.assertEqual(sent.call_args.args[1]["code"], "c0de")
-        with mock.patch.object(oauth, "request_form", return_value={"access_token": "a", "refresh_token": "r2", "expires_in": 60}):
-            self.assertEqual(self.APP.refresh("r1").refresh_token, "r2")
-        with mock.patch.object(oauth, "request_form", return_value={"error": "bad_verification_code"}), self.assertRaises(HTTPError):
+        answer = {"access_token": "a", "refresh_token": "r2", "expires_in": 60}
+        with mock.patch.object(oauth, "request_form", return_value=answer) as sent:
+            self.assertEqual(self.APP.exchange("c0de").refresh_token, "r2")
+            self.assertEqual(sent.call_args.args[1]["code"], "c0de")
+        with mock.patch.object(oauth, "request_form", return_value={"access_token": "a"}):
+            self.assertEqual(self.APP.refresh("r1").refresh_token, "r1")  # not replaced: the old one stays good
+            with self.assertRaises(HTTPError):
+                self.APP.exchange("c0de")
+        with mock.patch.object(oauth, "request_form", return_value={"error": "invalid_grant"}), self.assertRaises(HTTPError):
             self.APP.exchange("old")
 
-    def test_a_site_taken_off_the_server_is_never_asked(self):
+    def test_a_site_on_a_host_no_longer_known_is_never_asked(self):
+        users = mock.Mock()
+        users.jira_access.return_value = ("https://git.acme.com/web", "tok", False)
         with self.assertRaises(HTTPError):
-            trackers.jira_client(mock.Mock(others={}), None, 1, "github:github.com/acme")
-
-    def test_atlassian_never_hears_of_these_accounts(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        cfg = make_cfg(Path(tmp.name))
-        users = UserRepository(Database(cfg.data_dir / "db", cfg.secret_key))
-        site = [mock.Mock(cloud_id=HUB.cloud_id, url=HUB.url)]
-        site[0].name = HUB.name
-        uid = users.save_jira_account(None, "github/github.com/7", "Majid", "boss@acme.com", site, Tokens("a", "", 0))
-        self.assertEqual((users.accounts_to_report(time.time() + 1, 9), users.jira_account_ids(), users.on_other_trackers()),
-                         ([], [], {uid}))
-        self.assertTrue(users.get(uid).is_admin(("boss@acme.com",)))
-        other = users.save_jira_account(None, "gitea/git.acme.com/7", "X", "boss@acme.com", site, Tokens("a", "", 0))
-        self.assertFalse(users.get(other).is_admin(("boss@acme.com",)))  # its server may not have checked the address
+            trackers.jira_client(users, 1, "gitea:git.acme.com/web")
+        users.jira_access.return_value = (HUB.url, "tok", False)
+        self.assertEqual(trackers.jira_client(users, 1, HUB.cloud_id).site, HUB)
 
 
 class ProjectTest(unittest.TestCase):

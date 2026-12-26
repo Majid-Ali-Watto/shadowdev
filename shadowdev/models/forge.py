@@ -1,4 +1,4 @@
-"""Code hosts: GitHub, GitLab, Bitbucket, Azure DevOps and Gitea, and the ones a team runs itself (GIT_HOSTS in .env).
+"""Code hosts: GitHub, GitLab, Bitbucket, Azure DevOps and Gitea, and the ones a team runs itself (GIT_HOSTS).
 
 A repo is known everywhere by one string, its slug: owner/name on github.com, and with its host in front
 anywhere else (gitlab.com/group/sub/app, github.acme.com/owner/name, dev.azure.com/org/project/repo). A GitHub owner has no dot, so a

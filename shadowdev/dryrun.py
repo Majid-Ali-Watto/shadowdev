@@ -1,7 +1,7 @@
 """Dry run: the real pipeline on the real repos for a made-up issue, without Jira, and without
 pushing anything to GitHub.
 
-Claude (with the developer's own token), clones of their base branches (with their GitHub
+Claude (with your own token), clones of their base branches (with their GitHub
 token), the sandboxed setup and tests and the self-heal loop all run for real. Jira writes are
 printed instead of made, and nothing is committed, pushed or opened: the change stays in
 worktrees/<project id>-<KEY> for inspection, until the next dry run replaces it.
@@ -56,29 +56,10 @@ class NoGitHub:
         return True
 
 
-def pick_user(users: UserRepository, who: str | None) -> User:
-    developers = users.all()
-    if who:
-        w = who.lower()
-        matches = [u for u in developers if w == u.display_name.lower()
-                   or any(w == a.account_id.lower() for a in u.jira_accounts)
-                   or any(w == g.login.lower() for g in u.github_accounts)]
-    else:
-        matches = developers
-    if len(matches) != 1:
-        names = ", ".join(u.display_name for u in developers) or "nobody has signed up yet"
-        raise SystemExit(f"Choose the developer with --as (their name, GitHub login or Jira account ID): {names}")
-    return matches[0]
-
-
 def pick_project(projects: ProjectRepository, user: User, name: str | None) -> Project:
-    """One of the developer's projects; they need not have joined it."""
-    mine = projects.on_sites(list(user.sites))
-    joined = [p for p in mine if p.id in user.subscriptions]
-    if name:
-        found = [p for p in mine if p.name.lower() == name.lower()]
-    else:
-        found = joined if len(joined) == 1 else mine if len(mine) == 1 else []
+    """The one with that name, or the only one."""
+    mine = [p for p in projects.all() if p.owner_id == user.id or p.id in user.subscriptions]
+    found = [p for p in mine if not name or p.name.lower() == name.lower()]
     if len(found) != 1:
         names = ", ".join(p.name for p in mine) or "none: add one on the ShadowDev page"
         raise SystemExit(f"Choose a project with --project: {names}")
@@ -86,21 +67,21 @@ def pick_project(projects: ProjectRepository, user: User, name: str | None) -> P
 
 
 def dry_run_actor(user: User, project: Project) -> Actor:
-    """As the developer runs in the project, but whatever they automate; outside it, with their
-    first GitHub and Claude accounts."""
+    """As the developer runs in the project, but whatever they automate; without accounts of its own yet, with their
+    first ones."""
     actor = user.actor(project.id)
     if actor:
         return dataclasses.replace(actor, mode="all")
     jira = next((a for a in user.jira_accounts if a.can_reach(project.cloud_id)), None)
     github = next((g for g in user.github_accounts if g.host == project.host), None)
     if not (jira and github and user.claude_accounts):
-        raise SystemExit(f"{user.display_name} has not connected Claude and GitHub on the ShadowDev page yet")
+        raise SystemExit("Connect an issue tracker, a code host and an AI account on the ShadowDev page first")
     return Actor(user.id, user.display_name, jira.account_id, github, user.claude_accounts[0], "all", {})
 
 
 def dry_run(cfg: Config, users: UserRepository, projects: ProjectRepository, project_name: str | None,
-            who: str | None, issue_type: str, summary: str, description: str, note: str = "") -> None:
-    user = pick_user(users, who)
+            issue_type: str, summary: str, description: str, note: str = "") -> None:
+    user = users.get(users.owner())
     project = pick_project(projects, user, project_name)
     actor = dry_run_actor(user, project)
 

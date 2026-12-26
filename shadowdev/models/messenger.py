@@ -1,4 +1,4 @@
-"""The chats ShadowDev reads and writes as the developer: Slack, a team's own Mattermost (CHAT_HOSTS in .env) and Microsoft
+"""The chats ShadowDev reads and writes as the developer: Slack, a team's own Mattermost (CHAT_HOSTS) and Microsoft
 Teams. What the code calls `slack` is whichever it is: channels and members of the others are named so that they can't be
 taken for another chat's, and their clients (clients/messengers.py) answer in Slack's shapes."""
 import re

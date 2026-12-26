@@ -1,113 +1,60 @@
-import threading
-import time
+"""Atlassian's side of a Jira account: its site, its cloud ID, and which address its API token goes to. Also clients/rest.py."""
+import base64
 import unittest
 from unittest import mock
-from urllib.parse import parse_qs, urlsplit
 
-from shadowdev.clients import atlassian
-from shadowdev.clients.atlassian import AtlassianOAuth, JiraAccessLost, jira_client
+from shadowdev.clients import atlassian, trackers
+from shadowdev.clients.atlassian import JiraAccessLost
 from shadowdev.clients.refusals import REFUSALS
 from shadowdev.clients.rest import HTTPError
-from shadowdev.models.tokens import Tokens
+
+SITE = "https://acme.atlassian.net"
 
 
-class FakeUsers:
-    def __init__(self, tokens):
-        self.tokens = tokens
-        self.saved = []
+class SiteTest(unittest.TestCase):
+    def test_a_site_as_typed(self):
+        for typed in ("acme.atlassian.net", " https://ACME.atlassian.net/ ", f"{SITE}/browse/MAR-1", "acme"):
+            self.assertEqual(atlassian.site_url(typed), SITE, typed)
 
-    def jira_tokens(self, account_id):
-        return self.tokens
+    def test_a_token_goes_to_no_other_host(self):
+        for typed in ("", "http://acme.atlassian.net.evil.com", "https://evil.com", "https://evil.com/acme.atlassian.net", "atlassian.net",
+                      "https://acme.atlassian.net@evil.com", "https://acme.atlassian.net:8443@evil.com", "a.b.atlassian.net", "https://127.0.0.1"):
+            self.assertFalse(atlassian.site_url(typed), typed)
 
-    def save_jira_tokens(self, account_id, tokens):
-        self.tokens = tokens
-        self.saved.append(tokens)
-
-
-class AtlassianOAuthTest(unittest.TestCase):
-    def setUp(self):
-        self.oauth = AtlassianOAuth("cid", "secret", "https://sd.example/oauth/jira/callback")
-
-    def test_authorize_url_asks_for_jira_access_and_a_refresh_token(self):
-        url = urlsplit(self.oauth.authorize_url("st4te"))
-        q = {k: v[0] for k, v in parse_qs(url.query).items()}
-        self.assertEqual(f"{url.scheme}://{url.netloc}{url.path}", "https://auth.atlassian.com/authorize")
-        self.assertEqual((q["client_id"], q["state"], q["response_type"], q["audience"], q["prompt"]),
-                         ("cid", "st4te", "code", "api.atlassian.com", "consent"))
-        self.assertEqual(q["redirect_uri"], "https://sd.example/oauth/jira/callback")
-        self.assertEqual(set(q["scope"].split()), {"read:jira-work", "write:jira-work", "read:jira-user", "offline_access"})
-
-    def test_exchange_and_site_lookup(self):
-        calls = []
-
-        def fake(method, url, headers, body=None, label=""):
-            calls.append((method, url, headers, body))
-            if url.endswith("/oauth/token"):
-                return {"access_token": "a", "refresh_token": "r", "expires_in": 3600}
-            return [{"id": "other", "url": "https://other.atlassian.net/", "name": "other", "scopes": ["read:jira-work"]},
-                    {"id": "cloud-1", "url": "https://acme.atlassian.net", "name": "acme"},
-                    {"id": "conf", "url": "https://wiki.atlassian.net", "scopes": ["read:confluence-content.all"]}]
-
-        with mock.patch.object(atlassian, "request_json", fake):
-            tokens = self.oauth.exchange("c0de")
-            sites = self.oauth.sites("a")
-        # Every Jira site the grant reaches (one account can reach several); not other products.
-        self.assertEqual([(s.cloud_id, s.url, s.name) for s in sites],
-                         [("other", "https://other.atlassian.net", "other"), ("cloud-1", "https://acme.atlassian.net", "acme")])
-        self.assertEqual((tokens.access_token, tokens.refresh_token), ("a", "r"))
-        self.assertAlmostEqual(tokens.expires_at, time.time() + 3600, delta=5)
-        self.assertEqual(calls[0][3], {"client_id": "cid", "client_secret": "secret", "grant_type": "authorization_code",
-                                       "code": "c0de", "redirect_uri": "https://sd.example/oauth/jira/callback"})
-        self.assertEqual(calls[1][2], {"Authorization": "Bearer a"})
+    def test_its_cloud_id(self):
+        with mock.patch.object(atlassian, "request_json", return_value={"cloudId": "c1"}) as asked:
+            self.assertEqual(atlassian.cloud_id(SITE), "c1")
+        self.assertEqual(asked.call_args.args[1], f"{SITE}/_edge/tenant_info")
+        self.assertNotIn("Authorization", asked.call_args.args[2])
 
 
-class JiraClientTest(unittest.TestCase):
-    def test_uses_the_access_token_until_it_expires_then_refreshes_and_saves_the_rotated_one(self):
-        store = FakeUsers(Tokens("fresh", "r1", time.time() + 3600))
-        oauth = mock.Mock()
-        jira = jira_client(oauth, store, 1, "cloud-1")
-        self.assertEqual(jira.api_base, "https://api.atlassian.com/ex/jira/cloud-1")
+class ClientTest(unittest.TestCase):
+    def asked(self, scoped: bool):
         with mock.patch("shadowdev.clients.jira.request_json") as request:
-            jira.myself()
-            self.assertEqual(request.call_args.args[2], {"Authorization": "Bearer fresh"})
-            oauth.refresh.assert_not_called()
+            atlassian.jira(SITE, "c1", "me@acme.com:tok", scoped).myself()
+        return request.call_args.args[1], request.call_args.args[2]["Authorization"]
 
-            store.tokens = Tokens("stale", "r1", time.time() + 30)  # inside the refresh margin
-            oauth.refresh.return_value = Tokens("new", "r2", time.time() + 3600)
-            jira.myself()
-            self.assertEqual(request.call_args.args[2], {"Authorization": "Bearer new"})
-        oauth.refresh.assert_called_once_with("r1")
-        self.assertEqual(store.saved, [oauth.refresh.return_value])
+    def test_a_token_is_sent_to_the_site_and_one_with_scopes_to_the_api_address(self):
+        basic = "Basic " + base64.b64encode(b"me@acme.com:tok").decode()
+        self.assertEqual(self.asked(False), (f"{SITE}/rest/api/2/myself", basic))
+        self.assertEqual(self.asked(True), ("https://api.atlassian.com/ex/jira/c1/rest/api/2/myself", basic))
 
-    def test_concurrent_requests_refresh_once(self):
-        # Refresh tokens rotate: a second refresh with the same token would fail.
-        store = FakeUsers(Tokens("stale", "r1", 0))
-        oauth = mock.Mock()
-
-        def refresh(token):
-            time.sleep(0.05)
-            return Tokens("new", "r2", time.time() + 3600)
-
-        oauth.refresh.side_effect = refresh
-        jira = jira_client(oauth, store, 2, "cloud-1")
-        with mock.patch("shadowdev.clients.jira.request_json"):
-            threads = [threading.Thread(target=jira.myself) for _ in range(5)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
-        self.assertEqual(oauth.refresh.call_count, 1)
-
-    def test_a_revoked_grant_asks_to_connect_again_and_is_not_asked_for_again_after_three_refusals(self):
+    def test_a_refused_token_is_not_sent_again_after_three_refusals(self):
         REFUSALS.configure(lambda credential: (3, 3600), lambda credential: None)
-        oauth = mock.Mock()
-        oauth.refresh.side_effect = HTTPError("invalid_grant", 403)
-        jira = jira_client(oauth, FakeUsers(Tokens("stale", "r1", 0)), 3, "cloud-1")
-        for _ in range(4):
-            with self.assertRaisesRegex(JiraAccessLost, "connect the account again under Accounts"):
-                jira.myself()
-        self.assertEqual(oauth.refresh.call_count, 3)
+        users = mock.Mock()
+        users.jira_access.return_value = (SITE, "me@acme.com:tok", False)
+        with mock.patch("shadowdev.clients.jira.request_json", side_effect=HTTPError("no", 401)) as request:
+            for _ in range(4):
+                with self.assertRaises(HTTPError):
+                    trackers.jira_client(users, 3, "c1").myself()
+            self.assertEqual(request.call_count, 3)
         self.assertTrue(REFUSALS.blocked("jira:3"))
+
+    def test_an_account_from_the_old_sign_in_has_no_token(self):
+        users = mock.Mock()
+        users.jira_access.return_value = (SITE, "", False)
+        with self.assertRaises(JiraAccessLost):
+            trackers.jira_client(users, 4, "c1")
 
 
 class RestTest(unittest.TestCase):
@@ -159,7 +106,7 @@ class PathsTest(unittest.TestCase):
 
     def test_an_attachment_id_must_be_digits(self):
         from shadowdev.clients.jira import Jira
-        jira = Jira("https://api.atlassian.com/ex/jira/c1", lambda: "tok")
+        jira = Jira("https://api.atlassian.com/ex/jira/c1", "Basic x")
         for bad in ("", "1/../2", "12?x=1", "١٢", "1" * 21):
             with self.assertRaises(ValueError, msg=bad):
                 jira.attachment(bad, 100)

@@ -1,5 +1,5 @@
 """python -m shadowdev --reload: for working on ShadowDev itself. The server runs in a child process,
-which is restarted whenever ShadowDev's code, its page styles and scripts, or .env change. Without
+which is restarted whenever ShadowDev's code or its page styles and scripts change. Without
 dependencies: the files' modification times are compared every second.
 
 A restart is a real one: runs in progress are stopped (their processes are killed with the server,
@@ -12,11 +12,11 @@ import sys
 import time
 from pathlib import Path
 
-from .config import ENV_FILE, PROJECT_ROOT
+from .config import PROJECT_ROOT
 
 log = logging.getLogger("shadowdev")
 
-WATCHED = (PROJECT_ROOT / "shadowdev", ENV_FILE)
+WATCHED = (PROJECT_ROOT / "shadowdev",)
 SUFFIXES = {".py", ".css", ".js"}
 POLL_SECONDS = 1.0
 SETTLE_SECONDS = 0.3  # an editor saving several files: restart once, after the last
@@ -65,7 +65,7 @@ def watch(argv: list[str]) -> None:
     crashed (a syntax error, say) is started again at the next change, not in a loop."""
     files = snapshot()
     child, said = start(argv), False
-    log.info("reloading: watching %d files of ShadowDev and .env; Ctrl+C stops", len(files))
+    log.info("reloading: watching %d files of ShadowDev; Ctrl+C stops", len(files))
     try:
         while True:
             time.sleep(POLL_SECONDS)
@@ -78,7 +78,7 @@ def watch(argv: list[str]) -> None:
                 continue
             time.sleep(SETTLE_SECONDS)
             files = snapshot()
-            shown = [p.relative_to(PROJECT_ROOT) if p.is_relative_to(PROJECT_ROOT) else p for p in changed[:5]]  # .env: anywhere
+            shown = [p.relative_to(PROJECT_ROOT) if p.is_relative_to(PROJECT_ROOT) else p for p in changed[:5]]
             names = ", ".join(map(str, shown)) + (" …" if len(changed) > 5 else "")
             log.info("changed: %s; restarting the server", names)
             stop(child)

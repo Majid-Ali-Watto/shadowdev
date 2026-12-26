@@ -109,7 +109,7 @@ class SlackLinkTest(unittest.TestCase):
 
 class ReleaseMoverTest(unittest.TestCase):
     def setUp(self):
-        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock(), mock.Mock())
+        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock())
         users, projects = self.app.users, self.app.projects
         self.me = add_developer(users, ME)
         market = add_project(projects, self.me, "marketplace", ["MAR"])
@@ -251,7 +251,7 @@ class ReleaseMoverTest(unittest.TestCase):
         self.assertIn("is it a status of the project?",
                       self.app.releases.check_now(self.app.users.get(self.sara), str(self.market.id)).failed[0])
         stranger = add_developer(self.app.users, "acc-new")
-        with self.assertRaisesRegex(UserError, "Join the project"):
+        with self.assertRaisesRegex(UserError, "Save the project's accounts"):
             self.app.releases.check_now(self.app.users.get(stranger), str(self.market.id))
 
 

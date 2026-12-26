@@ -1,5 +1,5 @@
 """A developer and the accounts they connected. One person can have several of each kind, e.g. a
-personal and an office Jira, GitHub and Claude; each project they join says which ones it uses."""
+personal and an office Jira, GitHub and Claude; each project says which ones it uses."""
 import hashlib
 import time
 from dataclasses import dataclass, field, replace
@@ -32,13 +32,13 @@ class Site:
 
 @dataclass(frozen=True)
 class JiraAccount:
-    """An Atlassian account, signed in through OAuth; its tokens stay in the repository."""
+    """An account of Jira, or of another issue tracker (models/tracker.py); its token stays in the repository."""
     id: int
     account_id: str  # Atlassian account ID: issues assigned to it are this developer's
     display_name: str
     email: str  # may be empty: Atlassian hides it under some privacy settings
     sites: tuple[Site, ...]
-    lost: bool = False  # Atlassian or Jira kept refusing it (clients/refusals.py): the developer must connect it again
+    lost: bool = False  # it was kept refused (clients/refusals.py), or is from before API tokens: to be connected again
 
     @property
     def where(self) -> str:
@@ -119,6 +119,12 @@ class SlackAccount:
     team: str  # the workspace's name
     lost: bool = False  # Slack kept refusing the token (clients/refusals.py): not sent until it is saved again
     host: str = messenger.SLACK
+    id: int = 0
+
+    @property
+    def title(self) -> str:
+        """In a list of accounts to choose from."""
+        return f"{self.where} · {self.team}"
 
     @property
     def where(self) -> str:
@@ -152,6 +158,7 @@ class Subscription:
     settings: Settings = Settings()
     release_report: ReleaseReport | None = None  # the last check of its tickets against the status rules
     tests_sent: dict = field(default_factory=dict)  # test messages sent: services.notifications
+    slack_account_id: int | None = None  # None: the first chat account
 
     def tests_left(self, way: str, address: str = "") -> int:
         """How many test messages the developer may still send `way` ("slack", "email"): MAX_TESTS
@@ -195,7 +202,7 @@ class User:
     github_accounts: tuple[GitHubAccount, ...] = ()
     claude_accounts: tuple[ClaudeAccount, ...] = ()
     subscriptions: dict[int, Subscription] = field(default_factory=dict)  # project id -> subscription
-    slack: SlackAccount | None = None
+    slacks: tuple[SlackAccount, ...] = ()
     limits: Limits = Limits()
     chat: ChatAccount | None = None
 
@@ -208,18 +215,26 @@ class User:
     def claude(self, claude_account_id: int | None) -> ClaudeAccount | None:
         return next((a for a in self.claude_accounts if a.id == claude_account_id), None)
 
+    def slack_of(self, sub: Subscription | None) -> SlackAccount | None:
+        """The chat account of a project: the one chosen for it, else the first."""
+        chosen = next((a for a in self.slacks if sub and a.id == sub.slack_account_id), None)
+        return chosen or next(iter(self.slacks), None)
+
+    def slack_in(self, project_id: int) -> SlackAccount | None:
+        return self.slack_of(self.subscriptions.get(project_id))
+
+    @property
+    def has_accounts(self) -> bool:
+        """One of each kind that a project needs."""
+        return bool(self.jira_accounts and self.github_accounts and self.claude_accounts)
+
     @property
     def sites(self) -> dict[str, Site]:
         """Every Jira site any of the developer's Jira accounts can reach, by cloud ID."""
         return {s.cloud_id: s for a in self.jira_accounts for s in a.sites}
 
-    def is_admin(self, admin_emails: tuple[str, ...]) -> bool:
-        """Whether one of the developer's Jira accounts has an email of `admin_emails` (lower case): Atlassian
-        has verified it, which is what the server trusts. A tracker the team runs itself may not have."""
-        return any(a.email.lower() in admin_emails for a in self.jira_accounts if a.email and tracker.is_verified(a.account_id))
-
     def actor(self, project_id: int) -> Actor | None:
-        """The run identity for a project: None unless joined with a GitHub and a Claude account."""
+        """The run identity for a project: None unless it has a GitHub and a Claude account."""
         sub = self.subscriptions.get(project_id)
         jira = self.jira(sub.jira_account_id) if sub else None
         github = self.github(sub.github_account_id) if sub else None
@@ -228,7 +243,7 @@ class User:
             return None
         spares = tuple(a for a in self.claude_accounts if a.id != claude.id and a.is_claude) \
             if sub.settings.switch_claude and claude.is_claude else ()  # a conversation can't move to another AI
-        return Actor(self.id, self.display_name, jira.account_id, github, claude, sub.mode, sub.base_branches, self.slack,
+        return Actor(self.id, self.display_name, jira.account_id, github, claude, sub.mode, sub.base_branches, self.slack_of(sub),
                      sub.settings, spares, self.email_for(sub)[0], self.chat)
 
     def lost_account(self, project_id: int) -> str:
@@ -244,12 +259,12 @@ class User:
     def email_for(self, sub: Subscription) -> tuple[str, str]:
         """(address, where it is from) the developer is emailed at about a project: the one they typed
         for it, else the email of its Jira account, its GitHub account (not GitHub's noreply address),
-        or the one they signed in with. ("", "") when none is known."""
+        or their first issue tracker account. ("", "") when none is known."""
         jira, github = self.jira(sub.jira_account_id), self.github(sub.github_account_id)
         code = f"of your {github.where} account" if github else ""
         found = ((sub.settings.notify_address, "you chose"), (jira.email if jira else "", "of your Jira account"),
                  (github.git_email if github and NOREPLY not in github.git_email else "", code),
-                 (self.email, "you signed in with"))
+                 (self.email, "of your first issue tracker account"))
         return next(((a, why) for a, why in found if a), ("", ""))
 
     @property

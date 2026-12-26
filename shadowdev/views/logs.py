@@ -1,6 +1,6 @@
 """The Live logs tab: a terminal of what the developer's own runs log as they work (static/logs.js
-fills it from GET /logs/live). The server's own log, with every developer's runs, is not shown here:
-the admin reads it in the server's terminal (make logs)."""
+fills it from GET /logs/live). The server's own log, is not shown here:
+it is in the server's terminal (make logs)."""
 
 
 def logs_panel() -> str:

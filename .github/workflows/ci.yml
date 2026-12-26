@@ -13,7 +13,6 @@ on:
       - "**.md"
       - "docs/**"
       - "LICENSE"
-      - ".env.example"
       - ".gitignore"
       - ".dockerignore"
       - ".claudeignore"

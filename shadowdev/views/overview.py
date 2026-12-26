@@ -18,10 +18,9 @@ CLIP = 160  # characters of a run's message or question shown
 
 def account_problems(user: User) -> list[str]:
     """What stops runs sooner or later, and only the developer can mend (under Accounts)."""
-    problems = [f"{a.where} access of {a.display_name} was lost (expired or revoked): connect that account again under Accounts."
+    problems = [f"{a.where} access of {a.display_name} was lost: save a new API token of that account under Accounts."
                 for a in user.jira_accounts if a.lost]
-    if user.slack and user.slack.lost:
-        problems.append(f"{user.slack.where} kept refusing your token ({user.slack.team}): save a new one under Accounts.")
+    problems += [f"{s.where} kept refusing your token ({s.team}): save a new one under Accounts." for s in user.slacks if s.lost]
     if user.chat and user.chat.lost:
         problems.append("Your chat webhook was refused: save a new one under Accounts.")
     problems += [f"The {g.where} {warning} ({g.label}): save a new token under Accounts."

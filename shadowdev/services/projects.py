@@ -1,16 +1,12 @@
-"""Projects on the web page: any developer can add one for a Jira site they can reach; its owner
-edits or deletes it; developers with access to its Jira site join it with the Jira, GitHub and
-Claude accounts it should run with, and leave it.
-
-Only the owner can edit a project, and only while their GitHub account can push to all its repos:
-its setup/test commands run on every member's runs, so changing them needs the same access as
-changing the repos' own code."""
+"""Projects on the web page: adding one with the accounts it runs with, changing it and how it is automated, and
+deleting it. An account can be used in any number of projects. The code host account must be able to push to all of a
+project's repos, and the issue tracker account must see its Jira projects."""
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from ..automation import gitops
-from ..clients.atlassian import AtlassianOAuth, JiraAccessLost
+from ..clients.atlassian import JiraAccessLost
 from ..clients.forges import forge
 from ..clients.github import GitHub
 from ..clients.messengers import messenger
@@ -38,9 +34,8 @@ from ..models.project import (
 from ..models.release import parse_rules
 from ..models.settings import Settings
 from ..models.tracker import is_jira, key_of
-from ..models.user import MODES, Site, Subscription, User
+from ..models.user import MODES, Site, SlackAccount, Subscription, User
 from ..repositories.projects import ProjectRepository, Taken
-from ..repositories.subscriptions import SoleMember
 from ..repositories.users import UserRepository
 from .accounts import form_id
 from .errors import UserError
@@ -70,7 +65,10 @@ class ProjectForm:
     name: str = ""
     cloud_id: str = ""
     jira_keys: str = ""  # "MAR, MARS"
-    github_account_id: str = ""  # the owner's account the repos are checked with
+    github_account_id: str = ""  # the account it works with, and its repos are checked with
+    jira_account_id: str = ""  # empty: the first one on the site
+    claude_account_id: str = ""  # when adding one: empty: the only one there is
+    slack_account_id: str = ""
     root_cause_field: str = ""
     start_statuses: str = ""  # "To Do, In Progress"
     review_statuses: str = ""
@@ -86,7 +84,7 @@ class ProjectForm:
     repos: list[RepoForm] = field(default_factory=list)
 
 
-# What a project on another tracker gets when its owner gives no statuses: the first of these it has, else its first one. An
+# What a project on another tracker gets when no statuses are given: the first of these it has, else its first one. An
 # issue that was never moved to a status of its own for review is never taken for one sent back.
 STARTED = ("In Progress", "Active", "Doing", "Committed")
 IN_REVIEW = ("In Review", "Review", "Resolved", *STARTED)
@@ -138,10 +136,10 @@ def unknown_statuses(known: list[str], typed: list[tuple[str, tuple[str, ...]]],
     return lines
 
 
-def member_finder(user: User):
+def member_finder(slack: SlackAccount | None):
     """For slack_members: who a Mattermost username or a Teams work address is, asked as the developer; None in Slack, whose
     people are given by their IDs."""
-    find = getattr(messenger(user.slack), "member", None) if user.slack and user.slack.host != SLACK else None
+    find = getattr(messenger(slack), "member", None) if slack and slack.host != SLACK else None
 
     def found(name: str) -> str | None:
         try:
@@ -188,43 +186,42 @@ def run_all(checks: list):
 
 
 class ProjectService:
-    def __init__(self, users: UserRepository, projects: ProjectRepository, oauth: AtlassianOAuth, queue: RunQueue):
+    def __init__(self, users: UserRepository, projects: ProjectRepository, queue: RunQueue):
         self.users = users
         self.projects = projects
-        self.oauth = oauth
         self.queue = queue
 
     def visible(self, user: User) -> list[Project]:
-        """Projects on the Jira sites the developer can reach."""
-        return self.projects.on_sites(list(user.sites))
+        """The developer's projects; also one whose accounts are gone, to choose others."""
+        return [p for p in self.projects.all() if self._is_mine(user, p)]
+
+    @staticmethod
+    def _is_mine(user: User, project: Project) -> bool:
+        return project.owner_id == user.id or project.id in user.subscriptions
 
     def visible_project(self, user: User, project_id: str | int) -> Project:
         project = self.projects.get(project_id if isinstance(project_id, int) else form_id(project_id) or 0)
-        if not project or project.cloud_id not in user.sites:
-            raise UserError("No such project, or it is on a Jira site you can't reach.")
-        return project
-
-    def owned_project(self, user: User, project_id: str) -> Project:
-        project = self.visible_project(user, project_id)
-        if project.owner_id != user.id:
-            raise UserError("Only the project's owner can change it.")
+        if not project or not self._is_mine(user, project):
+            raise UserError("No such project.")
         return project
 
     def _jira_for(self, user: User, cloud_id: str, jira_account_id: int | None = None):
         account = next((a for a in user.jira_accounts if a.can_reach(cloud_id)
                         and (jira_account_id is None or a.id == jira_account_id)), None)
         if not account:
-            raise UserError("Choose one of your Jira accounts on the project's Jira site.")
-        return account, jira_client(self.oauth, self.users, account.id, cloud_id)
+            raise UserError("Choose one of your issue tracker accounts on the project's site (Accounts tab).")
+        try:
+            return account, jira_client(self.users, account.id, cloud_id)
+        except JiraAccessLost as e:
+            raise UserError(f"{account.display_name}: {e}.") from None
 
     def save(self, user: User, form: ProjectForm, project_id: str = "") -> int:
-        """Create a project (owned by the developer, who joins it), or update one they own.
-        Returns its ID."""
-        existing = self.owned_project(user, project_id) if project_id else None
+        """Add a project with the accounts it runs with, or change one. Returns its ID."""
+        existing = self.visible_project(user, project_id) if project_id else None
         cloud_id = existing.cloud_id if existing else form.cloud_id
         site = user.sites.get(cloud_id)
         if not site:
-            raise UserError("Choose one of your Jira sites.")
+            raise UserError("Choose one of your issue tracker's sites. Connect an account of it on the Accounts tab first.")
         name = " ".join(form.name.split())
         if not PROJECT_NAME_RE.match(name):
             raise UserError("Name the project: letters, digits, spaces, - _ and ., up to 60 characters.")
@@ -255,7 +252,9 @@ class ProjectService:
         if form.slack_channel.strip() and not channel:
             raise UserError("Slack channel: the channel's ID like C012ABC3DE (in Slack: the channel's details, at the "
                             "bottom; in Mattermost: View Info), a Teams channel's link, or empty.")
-        find = member_finder(user)
+        slack = user.slack_in(existing.id) if existing else (
+            next((a for a in user.slacks if a.id == form_id(form.slack_account_id)), None) or next(iter(user.slacks), None))
+        find = member_finder(slack)
         webhook = "".join(form.chat_webhook.split())
         if webhook and not kind_of(webhook):
             raise UserError("Chat webhook: the https address of an incoming webhook of Microsoft Teams (Workflows), Discord or "
@@ -297,7 +296,8 @@ class ProjectService:
             if other and (not existing or other.id != existing.id):
                 raise UserError(f"Jira project {key} is already handled by the project {other.name} on {site.name}.")
 
-        jira_account, jira = self._jira_for(user, cloud_id)
+        sub = user.subscriptions.get(existing.id) if existing else None
+        jira_account, jira = self._jira_for(user, cloud_id, sub.jira_account_id if sub else form_id(form.jira_account_id))
         github = forge(github_account.host, github_account.token)
         results = run_all([lambda k=k: self._jira_statuses(jira, k, site.name) for k in keys]
                           + [lambda r=r: self._push_problem(github, github_account.login, r.github) for r in repos])
@@ -309,7 +309,7 @@ class ProjectService:
             review = review if form.review_statuses.strip() else (first_known(known, IN_REVIEW),)
             task_types = task_types if form.task_types.strip() else (*TASK_TYPES, *AZURE_TYPES)
         if not problems:
-            # Status rules are checked only as typed: the defaults matter only to members who switch the moves on.
+            # Status rules are checked only as typed: the defaults matter only once the moves are switched on.
             rule_statuses = tuple(s for r in status_rules for s in (r.from_status, r.to_status))
             problems = unknown_statuses(list(dict.fromkeys(n for _, names in found for n in names)),
                                         [("Start statuses", start), ("Review statuses", review)]
@@ -333,8 +333,10 @@ class ProjectService:
             raise UserError(f"There is already a project named {name} on {site.name}." if e.what == "name"
                             else "One of these Jira projects is already handled by another project.") from None
         if not existing:
-            claude = user.claude_accounts[0].id if len(user.claude_accounts) == 1 else None
-            self.users.subscriptions.subscribe(user.id, Subscription(pid, jira_account.id, github_account.id, claude, "bugs", {}))
+            claude = user.claude(form_id(form.claude_account_id)) or (user.claude_accounts[0] if len(user.claude_accounts) == 1 else None)
+            self.users.subscriptions.subscribe(user.id, Subscription(
+                pid, jira_account.id, github_account.id, claude.id if claude else None, "bugs", {},
+                slack_account_id=slack.id if slack else None))
         self.users.record(user.id, "Edited a project" if existing else "Added a project", name)
         return pid
 
@@ -378,21 +380,22 @@ class ProjectService:
         return None if github.can_push(owner_repo) else f"{name_of(host_of(owner_repo))} account {login} cannot push to {owner_repo}."
 
     def delete(self, user: User, project_id: str) -> None:
-        project = self.owned_project(user, project_id)
+        project = self.visible_project(user, project_id)
         self.queue.stop_runs(project_ids={project.id})
         self.projects.delete(project.id)
         self.users.record(user.id, "Deleted a project", project.name)
 
     def webhook_secret(self, user: User, project: Project) -> str | None:
-        """Shown to the owner, who sets up the Jira webhook."""
-        return self.projects.webhook_secret(project.id) if project.owner_id == user.id and is_jira(project.cloud_id) else None
+        """What Jira is given to sign the project's webhook with; other trackers have none."""
+        return self.projects.webhook_secret(project.id) if self._is_mine(user, project) and is_jira(project.cloud_id) else None
 
-    def join(self, user: User, project_id: str, jira_account_id: str, github_account_id: str, claude_account_id: str,
-             mode: str, base_branches: dict[str, str], settings: dict[str, str] | None = None) -> None:
-        """Join, or change how the developer runs in, a project. `base_branches`: repo name ->
+    def set_up(self, user: User, project_id: str, jira_account_id: str, github_account_id: str, claude_account_id: str,
+             mode: str, base_branches: dict[str, str], settings: dict[str, str] | None = None,
+               slack_account_id: str = "") -> None:
+        """The accounts a project runs with, and how it is automated. `base_branches`: repo name ->
         branch they typed; empty means the latest release branch, else the default branch.
         `settings`: the automation switches as sent by the form (see models.settings.from_form);
-        None keeps the ones the developer has (or the defaults, when joining)."""
+        None keeps the ones it has (or the defaults, when it has none)."""
         project = self.visible_project(user, project_id)
         jira_account, jira = self._jira_for(user, project.cloud_id, form_id(jira_account_id))
         github_account = user.github(form_id(github_account_id))
@@ -418,7 +421,7 @@ class ProjectService:
                     raise UserError(f"{repo.name}: {branch!r} is not a branch name.")
                 bases[repo.name] = branch
         github, token = forge(github_account.host, github_account.token), github_account.token
-        site = user.sites[project.cloud_id].name
+        site = user.sites[project.cloud_id].name  # _jira_for found an account there
 
         def branch_problem(repo: Repo) -> str | None:
             branch = bases.get(repo.name)
@@ -451,21 +454,8 @@ class ProjectService:
         if problems:
             raise UserError("Not saved:\n" + "\n".join(problems))
         self.users.subscriptions.subscribe(user.id, Subscription(project.id, jira_account.id, github_account.id,
-                                                                 claude_account.id, mode, bases, chosen))
+                                                                 claude_account.id, mode, bases, chosen,
+                                                                 slack_account_id=form_id(slack_account_id)
+                                                                 if any(a.id == form_id(slack_account_id) for a in user.slacks) else None))
         self.queue.limits_changed()  # its runs at the same time or priority may have changed
         self.users.record(user.id, "Saved the settings of a project", project.name)
-
-    def leave(self, user: User, project_id: str) -> None:
-        """Leave a project. Its owner hands it on, in the same step, to its longest-standing other
-        member, who is told; an owner with nobody else in it is refused, and deletes it instead: a
-        former member must not keep the right to change what the others' runs execute."""
-        project = self.visible_project(user, project_id)
-        try:
-            heir = self.users.subscriptions.leave(user.id, project.id)
-        except SoleMember:
-            raise UserError(f"You are the only member of {project.name}, so you can't leave it: delete the "
-                            "project instead.") from None
-        self.queue.stop_runs(user.id, {project.id})
-        self.users.record(user.id, "Left a project", project.name)
-        if heir:
-            self.users.record(heir, "Became the owner of a project", project.name)

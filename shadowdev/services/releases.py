@@ -14,7 +14,7 @@ import time
 
 from ..automation import rules
 from ..automation.pipeline import email_developer
-from ..clients.atlassian import AtlassianOAuth, JiraAccessLost
+from ..clients.atlassian import JiraAccessLost
 from ..clients.chat import Webhook
 from ..clients.jira import Jira
 from ..clients.messengers import messenger
@@ -41,11 +41,10 @@ TICK_SECONDS = 300  # how often it looks for subscriptions due a check
 
 
 class ReleaseMover:
-    def __init__(self, cfg: Config, users: UserRepository, projects: ProjectRepository, oauth: AtlassianOAuth):
+    def __init__(self, cfg: Config, users: UserRepository, projects: ProjectRepository):
         self.cfg = cfg
         self.users = users
         self.projects = projects
-        self.oauth = oauth
 
     def start(self) -> None:
         threading.Thread(target=self.run_forever, daemon=True, name="releases").start()
@@ -87,11 +86,11 @@ class ReleaseMover:
         """The developer asked: check their tickets in the project now, switched on or not."""
         project = self.projects.get(form_id(project_id) or 0)
         if not project or project.cloud_id not in user.sites or project.id not in user.subscriptions:
-            raise UserError("Join the project first.")
+            raise UserError("Save the project's accounts first.")
         if user.paused:
             raise UserError("Your automation is paused. Resume it to move tickets.")
         if not project.status_rules:
-            raise UserError(f"{project.name} has no status rules; its owner sets them in the project's Jira workflow.")
+            raise UserError(f"{project.name} has no status rules: add them under Edit, in its Jira workflow.")
         try:
             return self._check(user, project, time.time(), asked=True)
         except JiraAccessLost as e:
@@ -101,7 +100,7 @@ class ReleaseMover:
         """`asked`: the developer pressed Check now (always told what is missing)."""
         sub = user.subscriptions[project.id]
         me = user.jira(sub.jira_account_id).account_id
-        jira = jira_client(self.oauth, self.users, sub.jira_account_id, project.cloud_id)
+        jira = jira_client(self.users, sub.jira_account_id, project.cloud_id)
         keys = ", ".join(sorted(project.jira_projects))  # validated: letters, digits and _
         moved, held, failed = [], [], []
         gaps_of: list[tuple[str, StatusRule, list[str]]] = []  # (key, rule, what it misses), to tell them
@@ -146,18 +145,18 @@ class ReleaseMover:
     def _tell(self, user: User, project: Project, gaps_of: list[tuple[str, StatusRule, list[str]]]) -> list[str]:
         """Tell the developer which tickets stay and what they miss, the ways they chose. Returns
         the problems, for the report."""
-        settings, problems = user.subscriptions[project.id].settings, []
-        if settings.tells("missing", "slack") and (user.slack or user.chat):
+        settings, problems, slack = user.subscriptions[project.id].settings, [], user.slack_in(project.id)
+        if settings.tells("missing", "slack") and (slack or user.chat):
             try:
-                if user.slack:
-                    messenger(user.slack).post(user.slack.user_id, missing_message(project, gaps_of))
+                if slack:
+                    messenger(slack).post(slack.user_id, missing_message(project, gaps_of))
                 else:
                     Webhook(user.chat.url).post(missing_message(project, gaps_of))
                 log.info("%s: %s told in their chat about %d incomplete tickets", project.name, user.display_name, len(gaps_of))
             except HTTPError as e:
                 log.warning("%s: could not tell %s in their chat about incomplete tickets: %s", project.name, user.display_name, e)
                 problems.append("Could not send you the missing fields in "
-                                + (f"{user.slack.where}: connect it again" if user.slack else "your chat: save its webhook again")
+                                + (f"{slack.where}: connect it again" if slack else "your chat: save its webhook again")
                                 + " on the Accounts tab?")
         actor = user.actor(project.id)
         if settings.tells("missing", "email") and actor and not email_developer(

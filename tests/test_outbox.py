@@ -18,7 +18,7 @@ ME = "acc-majid"
 
 class OutboxTest(unittest.TestCase):
     def setUp(self):
-        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock(), mock.Mock())
+        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock())
         self.me = add_developer(self.app.users, ME)
         self.market = add_project(self.app.projects, self.me, "marketplace", ["MAR"])
         now = datetime.now(UTC)

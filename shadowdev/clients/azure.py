@@ -27,16 +27,14 @@ def moment(at: str | None) -> str:
 
 
 class Azure(HostClient):
-    """Requests to Azure DevOps Services as one developer. A personal access token goes as a password, the token of an
-    Entra sign-in (`bearer`) as it is."""
+    """Requests to Azure DevOps Services as one developer. A personal access token goes as a password."""
     platform = "Azure DevOps"
 
-    def __init__(self, token: str, host: str = AZURE, bearer: bool = False, credential: str | None = None):
+    def __init__(self, token: str, host: str = AZURE, credential: str | None = None):
         super().__init__(token, host)
         self._api = f"https://{AZURE}"
         self._credential = credential or self._credential
-        self._headers = {"Authorization": f"Bearer {token}" if bearer else
-                         f"Basic {base64.b64encode(f':{token}'.encode()).decode()}"}
+        self._headers = {"Authorization": f"Basic {base64.b64encode(f':{token}'.encode()).decode()}"}
 
     def _call(self, method: str, url: str, body=None, version: str = API_VERSION, headers: dict | None = None):
         """One request. A token it doesn't take is answered with its sign-in page, not a 401."""

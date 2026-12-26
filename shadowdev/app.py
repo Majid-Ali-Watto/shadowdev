@@ -3,11 +3,12 @@ import threading
 from dataclasses import dataclass, field
 
 from .automation import limits, verify
-from .clients.atlassian import AtlassianOAuth
-from .clients.oauth import OAuthApp
+from .clients.oauth import teams_app
+from .clients.rest import HTTPError
 from .clients.teams import GRANTS
-from .config import ANY_SITE, LEGACY_PROJECTS_DIR, Config
+from .config import Config
 from .models import ai, forge, messenger, tracker
+from .models.tokens import Tokens
 from .repositories.baselines import BaselineRepository
 from .repositories.command_log import CommandLog
 from .repositories.database import Database
@@ -16,6 +17,7 @@ from .repositories.mcp_tokens import McpTokenRepository
 from .repositories.projects import ProjectRepository
 from .repositories.reviews import ReviewRepository
 from .repositories.runs import RunRepository
+from .repositories.server_settings import ServerSettingsRepository
 from .repositories.sessions import SessionRepository
 from .repositories.spend import SpendRepository
 from .repositories.users import UserRepository
@@ -25,13 +27,14 @@ from .services.mcp import McpService
 from .services.notifications import NotificationTests
 from .services.outbox import Outbox
 from .services.overview import OverviewService
+from .services.people import PeopleService
 from .services.poller import Poller
-from .services.privacy import PrivacyReporter
 from .services.projects import ProjectService
 from .services.releases import ReleaseMover
 from .services.reviews import ReviewWatcher
 from .services.run_queue import RunQueue
 from .services.runs import RunService
+from .services.server_settings import ServerSettingsService
 from .services.slack_commands import SlackCommands
 from .services.webhook import WebhookService
 
@@ -39,7 +42,6 @@ from .services.webhook import WebhookService
 @dataclass
 class App:
     cfg: Config
-    oauth: AtlassianOAuth
     users: UserRepository
     projects: ProjectRepository
     sessions: SessionRepository
@@ -49,7 +51,8 @@ class App:
     project_service: ProjectService
     run_service: RunService
     webhooks: WebhookService
-    privacy: PrivacyReporter
+    people: PeopleService
+    server_settings: ServerSettingsService
     account_checks: AccountChecker
     poller: Poller
     releases: ReleaseMover
@@ -64,43 +67,53 @@ class App:
     stopping: threading.Event = field(default_factory=threading.Event)  # set when the server stops: streams end
 
 
-def database(cfg: Config) -> Database:
-    forge.use(cfg.git_hosts)  # before anything reads a repo or an account
+def use_hosts(cfg: Config) -> None:
+    """Tell the models which hosts there are beside the public ones: before anything reads a repo or an account, and
+    again when the Server tab changes them."""
+    forge.use(cfg.git_hosts)
     ai.use(cfg.ai_endpoints)
     messenger.use(list(cfg.chat_hosts))
-    tracker.use(list(cfg.trackers))
-    # A v1 database had one Jira site (JIRA_BASE_URL, now the first of JIRA_SITES) and project files.
-    legacy_site = cfg.jira_sites[0] if cfg.jira_sites not in ((), (ANY_SITE,)) else None
-    return Database(cfg.data_dir / "shadowdev.db", cfg.secret_key, LEGACY_PROJECTS_DIR, legacy_site)
 
 
-def build_app(cfg: Config, oauth: AtlassianOAuth | None = None, queue: RunQueue | None = None) -> App:
-    """`oauth` and `queue` default to the real ones; tests pass stand-ins."""
+def database(cfg: Config) -> Database:
+    use_hosts(cfg)
+    db = Database(cfg.data_dir / "shadowdev.db", cfg.secret_key)
+    tracker.use([site for cloud_id in UserRepository(db).tracker_sites() if (site := tracker.of(cloud_id))])
+    return db
+
+
+def build_app(cfg: Config, queue: RunQueue | None = None) -> App:
+    """`queue` defaults to the real one; tests pass a stand-in."""
     db = database(cfg)
     users, projects, sessions, runs = UserRepository(db), ProjectRepository(db), SessionRepository(db), RunRepository(db)
-    apps = {host: OAuthApp("teams" if host == messenger.TEAMS else tracker.kind_of(host), host, client_id, secret,
-                           cfg.oauth_redirect_uri, tenant) for host, (client_id, secret, tenant) in cfg.oauth_apps.items()}
-    oauth = oauth or AtlassianOAuth(cfg.atlassian_client_id, cfg.atlassian_client_secret, cfg.oauth_redirect_uri, apps)
-    GRANTS.use(apps[messenger.TEAMS].refresh if messenger.TEAMS in apps else None, users.renew_slack)
+
+    def refresh(token: str) -> Tokens:
+        app = teams_app(cfg)
+        if not app:
+            raise HTTPError("there is no app for Teams (Server tab)", 400)
+        return app.refresh(token)
+    GRANTS.use(refresh, users.renew_slack)
     reviews, held, command_log = ReviewRepository(db), HeldRepository(db), CommandLog(db)
     verify.BASELINES.use(BaselineRepository(db))  # baselines measured before a restart are not measured again
     limits.SPEND.use(SpendRepository(db))  # the daily caps on Claude accounts
     AccountGuard(cfg, users).install()  # tokens that keep being refused are not sent again
-    queue = queue or RunQueue(cfg, users, projects, runs, oauth, reviews, held=held)
-    accounts = AccountService(cfg, users, oauth, queue)
-    run_service = RunService(users, projects, oauth, queue, runs)
+    queue = queue or RunQueue(cfg, users, projects, runs, reviews, held=held)
+    accounts = AccountService(cfg, users, queue)
+    run_service = RunService(users, projects, queue, runs)
     return App(
-        cfg=cfg, oauth=oauth, users=users, projects=projects, sessions=sessions, runs=runs, queue=queue,
+        cfg=cfg, users=users, projects=projects, sessions=sessions, runs=runs, queue=queue,
         accounts=accounts,
-        project_service=ProjectService(users, projects, oauth, queue),
-        run_service=run_service, commands=SlackCommands(cfg, users, projects, oauth, reviews, runs, run_service, command_log),
+        project_service=ProjectService(users, projects, queue),
+        run_service=run_service, commands=SlackCommands(cfg, users, projects, reviews, runs, run_service, command_log),
         command_log=command_log,
         webhooks=WebhookService(cfg, users, projects, runs, queue),
-        privacy=PrivacyReporter(users, oauth, accounts), account_checks=AccountChecker(cfg, users),
-        poller=Poller(users, projects, oauth, queue), releases=ReleaseMover(cfg, users, projects, oauth),
+        people=PeopleService(users, accounts, queue),
+        server_settings=ServerSettingsService(cfg, ServerSettingsRepository(db), users, use_hosts),
+        account_checks=AccountChecker(cfg, users),
+        poller=Poller(users, projects, queue), releases=ReleaseMover(cfg, users, projects),
         reviews=reviews, watcher=ReviewWatcher(cfg, users, projects, reviews, queue, held),
         notification_tests=NotificationTests(cfg, users, projects),
-        outbox=Outbox(users, projects, runs, reviews, held, oauth),
+        outbox=Outbox(users, projects, runs, reviews, held),
         overview=OverviewService(cfg, runs, reviews, held, projects),
         mcp=McpService(users, runs, McpTokenRepository(db)),
     )

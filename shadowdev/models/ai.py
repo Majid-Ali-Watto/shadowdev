@@ -1,5 +1,5 @@
 """AI providers beside Claude: anything with an OpenAI-compatible chat API whose models can call tools. The ones
-here, and the ones a server's admin adds (AI_ENDPOINTS in .env), e.g. a model on the team's own machine."""
+here, and the ones added on the Server tab (AI_ENDPOINTS), e.g. a model on the team's own machine."""
 import json
 import re
 from dataclasses import asdict, dataclass

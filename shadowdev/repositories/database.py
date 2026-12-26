@@ -1,9 +1,9 @@
 """The SQLite database: schema, migrations, connections, and encryption of stored secrets.
 
-Developers' Jira (OAuth), GitHub, Claude and Slack tokens, chat webhooks and the projects' webhook secrets are
-encrypted with SHADOWDEV_SECRET_KEY (Fernet), so a copy of the database alone does not reveal
-them. The key can be replaced: SHADOWDEV_SECRET_KEY then lists the new key and the old one
-("new,old"), the first encrypts and both decrypt, and `rotate` re-encrypts what is stored.
+The accounts' tokens, chat webhooks, the projects' webhook secrets and the server's settings are
+encrypted with the key of data/secret.key (startup.py; Fernet), so a copy of the database alone does not
+reveal them. `rotate` encrypts them again with a new key, given with the old one after it ("new,old"):
+the first encrypts and both decrypt.
 A new connection per call keeps it safe to use from the web threads and the run workers.
 """
 import json
@@ -14,12 +14,12 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
-COPY_DAYS = 7  # how long copies of the database are kept: backups, and the one of an upgraded v1 database
+COPY_DAYS = 7  # how long copies of the database are kept
 # Every column encrypted with the key: (table, column).
-ENCRYPTED = (("jira_accounts", "access_token"), ("jira_accounts", "refresh_token"), ("github_accounts", "token"),
+ENCRYPTED = (("jira_accounts", "token"), ("server_settings", "value"), ("github_accounts", "token"),
              ("claude_accounts", "token"), ("slack_accounts", "token"), ("projects", "webhook_secret"),
              ("chat_accounts", "url"), ("projects", "chat_webhook"))
-VERSION = 30  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
+VERSION = 31  # PRAGMA user_version
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (
@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
     display_name TEXT NOT NULL,
     email        TEXT NOT NULL DEFAULT '',
     paused       INTEGER NOT NULL DEFAULT 0,  -- 1: nothing runs for this developer
+    owner        INTEGER NOT NULL DEFAULT 0,  -- 1: who this ShadowDev belongs to, when there are several (services/people.py)
     limits       TEXT NOT NULL DEFAULT '{}'  -- JSON models.limits.Limits: polling, timeouts, runs; missing = default
 );
 CREATE TABLE IF NOT EXISTS jira_accounts (
@@ -40,12 +41,9 @@ CREATE TABLE IF NOT EXISTS jira_accounts (
     account_id    TEXT NOT NULL UNIQUE,  -- Atlassian account: belongs to one developer
     display_name  TEXT NOT NULL,
     email         TEXT NOT NULL DEFAULT '',
-    access_token  BLOB NOT NULL,
-    refresh_token BLOB NOT NULL,
-    expires       REAL NOT NULL,
-    profile_at    REAL NOT NULL DEFAULT 0,  -- when display_name/email were fetched from Atlassian
-    reported_at   REAL NOT NULL DEFAULT 0,  -- last sent to Atlassian's personal data reporting
-    lost          INTEGER NOT NULL DEFAULT 0  -- 1: Atlassian refused its grant; the developer must sign in again
+    token         BLOB,  -- Jira: "email:API token"; another tracker's access token; NULL: to be connected again
+    scoped        INTEGER NOT NULL DEFAULT 0,  -- 1: an Atlassian token with scopes, which works at api.atlassian.com only
+    lost          INTEGER NOT NULL DEFAULT 0  -- 1: its platform kept refusing the token; it must be connected again
 );
 CREATE INDEX IF NOT EXISTS jira_accounts_user ON jira_accounts (user_id);
 CREATE TABLE IF NOT EXISTS jira_account_sites (
@@ -85,13 +83,15 @@ CREATE TABLE IF NOT EXISTS claude_spend (  -- what its requests cost each day, a
     PRIMARY KEY (claude_account_id, day)
 );
 CREATE TABLE IF NOT EXISTS slack_accounts (
-    user_id       INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE,
+    id            INTEGER PRIMARY KEY,
+    user_id       INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
     token         BLOB NOT NULL,  -- the developer's Slack user token
     slack_user_id TEXT NOT NULL,
     team          TEXT NOT NULL,
     commands_seen TEXT NOT NULL DEFAULT '',  -- timestamp of the last message to themselves read for commands
     lost          INTEGER NOT NULL DEFAULT 0,  -- Slack kept refusing the token (clients/refusals.py)
-    host          TEXT NOT NULL DEFAULT 'slack.com'  -- which chat it is: models/messenger.py
+    host          TEXT NOT NULL DEFAULT 'slack.com',  -- which chat it is: models/messenger.py
+    UNIQUE (user_id, host, team, slack_user_id)
 );
 CREATE TABLE IF NOT EXISTS chat_accounts (  -- where a developer without Slack is written to: their own incoming webhook
     user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE,
@@ -142,6 +142,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     jira_account_id   INTEGER NOT NULL REFERENCES jira_accounts ON DELETE CASCADE,
     github_account_id INTEGER REFERENCES github_accounts ON DELETE SET NULL,
     claude_account_id INTEGER REFERENCES claude_accounts ON DELETE SET NULL,
+    slack_account_id  INTEGER REFERENCES slack_accounts ON DELETE SET NULL,  -- NULL: the first chat account
     mode              TEXT NOT NULL DEFAULT 'bugs',
     base_branches     TEXT NOT NULL DEFAULT '{}',  -- JSON {repo name: branch}; missing = default
     joined            INTEGER NOT NULL DEFAULT 0,  -- order of joining; the oldest member inherits a project
@@ -162,6 +163,14 @@ CREATE TABLE IF NOT EXISTS sessions (
     expires    REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_expires ON sessions (expires);
+CREATE TABLE IF NOT EXISTS links (  -- one-time links that open the page signed in (`python -m shadowdev open`)
+    token_hash TEXT PRIMARY KEY,
+    expires    REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS server_settings (  -- the server's own settings (models/server.py), by name
+    name  TEXT PRIMARY KEY,
+    value BLOB NOT NULL  -- encrypted, all of them: some are secrets
+);
 CREATE TABLE IF NOT EXISTS runs (
     id         INTEGER PRIMARY KEY,
     issue_key  TEXT NOT NULL,  -- "MAR-1" or "MAR-1, MAR-2" for issues fixed together
@@ -301,7 +310,6 @@ CREATE TABLE IF NOT EXISTS mcp_tokens (  -- each developer's token for the read-
 
 # Columns added since schema 2, which older databases get on upgrade.
 ADDED_COLUMNS = (
-    ("jira_accounts", "profile_at", "REAL NOT NULL DEFAULT 0"), ("jira_accounts", "reported_at", "REAL NOT NULL DEFAULT 0"),
     ("subscriptions", "polled_at", "REAL NOT NULL DEFAULT 0"),  # schema 3
     ("runs", "note", "TEXT NOT NULL DEFAULT ''"),  # 4
     ("runs", "model", "TEXT NOT NULL DEFAULT ''"),  # 5
@@ -341,6 +349,9 @@ ADDED_COLUMNS = (
     ("projects", "chat_webhook", "BLOB"), ("claude_accounts", "provider", "TEXT NOT NULL DEFAULT 'claude'"),
     ("claude_accounts", "options", "TEXT NOT NULL DEFAULT '{}'"),
     ("slack_accounts", "host", "TEXT NOT NULL DEFAULT 'slack.com'"),  # 30
+    ("jira_accounts", "token", "BLOB"), ("jira_accounts", "scoped", "INTEGER NOT NULL DEFAULT 0"),
+    ("subscriptions", "slack_account_id", "INTEGER REFERENCES slack_accounts ON DELETE SET NULL"),
+    ("users", "owner", "INTEGER NOT NULL DEFAULT 0"),  # 31
 )
 # What schema 18 used when nothing was stored, written down by the upgrade to 19 (whose defaults
 # fit any team): the status rules of a project that never set them, and the statuses that start by
@@ -374,6 +385,26 @@ def _keep_v18_defaults(db: sqlite3.Connection) -> None:
                        (json.dumps(settings, sort_keys=True), row["user_id"], row["project_id"]))
 
 
+OAUTH_COLUMNS = ("access_token", "refresh_token", "expires", "profile_at", "reported_at")
+
+
+def _to_tokens_and_several_chats(db: sqlite3.Connection) -> None:
+    """Upgrading to 31: Jira accounts work with an API token, so those signed in through OAuth are to be connected
+    again; and there can be several chat accounts, so they get an ID."""
+    db.execute("UPDATE jira_accounts SET lost = 1")
+    db.execute("DELETE FROM sessions")  # of the old sign-in; the page opens with a link now
+    there = {row["name"] for row in db.execute("PRAGMA table_info(jira_accounts)")}
+    for column in OAUTH_COLUMNS:
+        if column in there:
+            db.execute(f"ALTER TABLE jira_accounts DROP COLUMN {column}")
+    if "id" not in {row["name"] for row in db.execute("PRAGMA table_info(slack_accounts)")}:
+        rows = [tuple(r) for r in db.execute("SELECT user_id, token, slack_user_id, team, commands_seen, lost, host FROM slack_accounts")]
+        db.execute("DROP TABLE slack_accounts")  # not renamed: the tables that refer to it would follow
+        db.execute(next(s for s in statements(SCHEMA) if "TABLE IF NOT EXISTS slack_accounts" in s))
+        db.executemany("INSERT INTO slack_accounts (user_id, token, slack_user_id, team, commands_seen, lost, host) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+
+
 def _upgrade_schema(db: sqlite3.Connection, version: int) -> None:
     """Create the tables that are missing, add the columns of the newer schemas and record VERSION: one
     transaction, DDL included, so a failure leaves the database as it was, at its old version."""
@@ -387,6 +418,8 @@ def _upgrade_schema(db: sqlite3.Connection, version: int) -> None:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")  # noqa: S608 (fixed names above)
         if 0 < version < 19:
             _keep_v18_defaults(db)
+        if 0 < version < 31:
+            _to_tokens_and_several_chats(db)
         db.execute(f"PRAGMA user_version = {VERSION}")
         db.execute("COMMIT")
     except BaseException:
@@ -397,14 +430,13 @@ def _upgrade_schema(db: sqlite3.Connection, version: int) -> None:
 
 
 class Database:
-    def __init__(self, path: Path, secret_key: str, legacy_projects_dir: Path | None = None,
-                 legacy_site_url: str | None = None):
-        """`legacy_*`: where a v1 database's project files and Jira site were, to carry them over."""
+    def __init__(self, path: Path, secret_key: str):
         try:
             keys = [Fernet(key.strip()) for key in secret_key.split(",") if key.strip()]
             self._fernet = MultiFernet(keys)  # the first key encrypts; every key decrypts
         except ValueError:
-            raise SystemExit("SHADOWDEV_SECRET_KEY is not a valid key; see .env.example to generate one") from None
+            raise SystemExit(f"{path.with_name('secret.key')} does not hold a valid key: put back the one this database was "
+                             "made with") from None
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.parent.chmod(0o700)  # also covers the WAL files next to the database
@@ -412,23 +444,16 @@ class Database:
             db.execute("PRAGMA journal_mode=WAL")
             version = db.execute("PRAGMA user_version").fetchone()[0]
             columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
-            if version == 0 and columns and "jira_cloud_id" not in columns:
-                raise SystemExit(f"{path} is from an older ShadowDev that used Jira API tokens; "
-                                 "move it away and start again (developers sign up again)")
-            if version == 0 and "jira_cloud_id" in columns:
-                from .migrations import upgrade_from_v1
-                upgrade_from_v1(self, db, legacy_projects_dir, legacy_site_url)
-            elif version > VERSION:
+            if version == 0 and columns:
+                raise SystemExit(f"{path} is from an older ShadowDev, from before projects were in the database: "
+                                 "move it away and start again")
+            if version > VERSION:
                 raise SystemExit(f"{path} is from a newer ShadowDev (schema {version}); upgrade ShadowDev")
-            else:
-                _upgrade_schema(db, version)
+            if 0 < version < VERSION:  # an upgrade can't be undone
+                self.backup()
+            _upgrade_schema(db, version)
         path.chmod(0o600)
         self.forget_copies(older_than=time.time() - COPY_DAYS * 86400)
-
-    @property
-    def v1_backup(self) -> Path:
-        """The copy of the v1 database that `migrations.upgrade_from_v1` keeps."""
-        return self.path.with_name(self.path.name + ".v1-backup")
 
     @property
     def backups(self) -> Path:
@@ -448,18 +473,16 @@ class Database:
         return target
 
     def forget_copies(self, older_than: float | None = None) -> None:
-        """Delete the copies of the database: the backups and the v1 one, with SQLite's files next to
-        them. They hold the developers' personal data and tokens as they were, so they all go when a
-        developer or a Jira account is erased and when the key is rotated, and each (`older_than`: a
-        time) once it is COPY_DAYS old, at startup."""
-        copies = [self.v1_backup, *self.backups.glob("shadowdev-*.db")]
-        for path in copies:
+        """Delete the copies of the database, with SQLite's files next to them. They hold tokens and
+        personal data as they were, so they all go when a developer or a Jira account is erased and when the
+        key is rotated, and each (`older_than`: a time) once it is COPY_DAYS old, at startup."""
+        for path in self.backups.glob("shadowdev-*.db"):
             if path.exists() and (older_than is None or path.stat().st_mtime < older_than):
                 for suffix in ("", "-wal", "-shm"):
                     path.with_name(path.name + suffix).unlink(missing_ok=True)
 
     def rotate(self) -> int:
-        """Encrypt every stored secret again with the first key of SHADOWDEV_SECRET_KEY, in one
+        """Encrypt every stored secret again with the first of the keys, in one
         transaction, so the older keys can be removed from it. Copies of the database still open
         with the old key, so they are deleted. Returns how many values were re-encrypted."""
         count = 0
@@ -473,8 +496,8 @@ class Database:
                         try:
                             fresh = self._fernet.rotate(value)
                         except InvalidToken:
-                            raise SystemExit(f"a value in {table}.{column} opens with none of the keys in "
-                                             "SHADOWDEV_SECRET_KEY: is the old key still listed, after the new one?") from None
+                            raise SystemExit(f"a value in {table}.{column} opens with none of the keys: "
+                                             "is data/secret.key the one this database was made with?") from None
                         conn.execute(f"UPDATE {table} SET {column} = ? WHERE rowid = ?", (fresh, rowid))  # noqa: S608
                         count += 1
                 conn.execute("COMMIT")
@@ -502,4 +525,4 @@ class Database:
         try:
             return self._fernet.decrypt(value).decode()
         except InvalidToken:
-            raise RuntimeError("cannot decrypt stored token: SHADOWDEV_SECRET_KEY changed?") from None
+            raise RuntimeError("cannot decrypt stored token: was data/secret.key changed?") from None

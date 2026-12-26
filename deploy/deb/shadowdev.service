@@ -4,7 +4,7 @@
 # journalctl --user -u shadowdev -f, and ~/.local/share/shadowdev/data/logs/.
 [Unit]
 Description=ShadowDev
-# A server that keeps failing (settings missing or wrong) stops being restarted.
+# A server that keeps failing (say, a wrong setting) stops being restarted.
 StartLimitIntervalSec=5min
 StartLimitBurst=3
 

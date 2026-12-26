@@ -1,4 +1,4 @@
-"""Issue trackers beside Jira: the issues of GitHub, GitLab and Gitea, Linear, and Azure Boards (TRACKERS in .env). What
+"""Issue trackers beside Jira: the issues of GitHub, GitLab and Gitea, Linear, and Azure Boards. What
 the code calls `jira` is whichever it is. A tracker's site is an organization or group there; its projects are the repos
 (Azure: projects, Linear: teams) in it, each with a key like a Jira project's, so that every issue has a key: MARKET_FE-12.
 Its cloud ID and its accounts' IDs hold "/", which Atlassian's never do."""
@@ -11,7 +11,9 @@ from .forge import AZURE, HOSTS
 LINEAR = "linear.app"
 KINDS = ("github", "gitlab", "gitea", "linear", "azure")
 NAMES = {"github": "GitHub", "gitlab": "GitLab", "gitea": "Gitea", "linear": "Linear", "azure": "Azure Boards"}
-VERIFIED = ("github.com", "gitlab.com", LINEAR, AZURE)  # hosts whose emails are known to be their owner's
+PUBLIC = ("github.com", "gitlab.com", "gitea.com", LINEAR, AZURE)
+EXAMPLES = {"github": "https://github.com/acme", "gitlab": "https://gitlab.com/acme", "gitea": "https://gitea.com/acme",
+            "linear": "https://linear.app/acme", "azure": "https://dev.azure.com/acme"}
 SITE_PATH_RE = re.compile(r"[A-Za-z0-9][\w.-]*(?:/[A-Za-z0-9][\w.-]*){0,9}")
 BRIEF = {"-": "_", "_": "__", ".": "_DOT_", " ": "_SP_"}  # how a key spells what a Jira key can't have
 
@@ -33,14 +35,14 @@ class Tracker:
 
     @property
     def name(self) -> str:
-        return f"{self.path} on {NAMES[self.kind]}" + ("" if self.host in (*VERIFIED, "gitea.com") else f" ({self.host})")
+        return f"{self.path} on {NAMES[self.kind]}" + ("" if self.host in PUBLIC else f" ({self.host})")
 
     def account_id(self, user_id) -> str:
         """A user of its host, as an account ID: the same on every site there."""
         return f"{self.kind}/{self.host}/{user_id}"
 
 
-SITES: dict[str, Tracker] = {}  # the ones this server's developers may sign in with and run projects on, by cloud ID
+SITES: dict[str, Tracker] = {}  # the ones connected here, by cloud ID
 
 
 def use(trackers: list[Tracker]) -> None:
@@ -55,7 +57,7 @@ def kind_of(host: str) -> str | None:
 
 
 def parse(kind: str, url: str) -> Tracker | None:
-    """A site as the admin writes it: github and https://github.com/acme."""
+    """A site as typed: github and https://github.com/acme."""
     parts = urlsplit(url)
     host, path = parts.netloc.lower(), parts.path.strip("/")
     if parts.scheme != "https" or kind_of(host) != kind or not SITE_PATH_RE.fullmatch(path) or parts.query or parts.fragment:
@@ -63,13 +65,14 @@ def parse(kind: str, url: str) -> Tracker | None:
     return Tracker(kind, host, path) if kind == "gitlab" or "/" not in path else None
 
 
+def of(cloud_id: str) -> Tracker | None:
+    """The site with this cloud ID (Tracker.cloud_id); None when its host is no longer known."""
+    kind, _, address = cloud_id.partition(":")
+    return parse(kind, f"https://{address}")
+
+
 def is_jira(cloud_or_account_id: str) -> bool:
     return "/" not in cloud_or_account_id
-
-
-def is_verified(account_id: str) -> bool:
-    """Whether the account's email is known to be its owner's."""
-    return is_jira(account_id) or account_id.split("/")[1] in VERIFIED
 
 
 def key_of(name: str) -> str | None:

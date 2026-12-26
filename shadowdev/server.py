@@ -145,15 +145,14 @@ def serve(cfg: Config) -> None:
     if desktop.available():
         app.queue.desktop = desktop.notify
     app.queue.start()  # resumes the runs that were queued when the server stopped
-    app.privacy.start()  # Atlassian's personal data reporting
     app.account_checks.start()  # GitHub tokens refused or about to expire, told to their developers
     app.watcher.start()  # review comments on its PRs, and review requests in Slack
     app.poller.start()  # Jira, for the developers who turned polling on in Settings
     app.commands.start()  # Slack messages to themselves, for the developers who turned commands on in Settings
     app.releases.start()  # finished tickets moved by their projects' status rules, for those who switched it on
     app.outbox.start()  # PRs and Slack replies that waited for their developers' working hours
-    log.info("Issue trackers: %s", ", ".join([*cfg.jira_sites, *(t.url for t in cfg.trackers)]))
-    log.info("listening on http://%s:%d; developers open %s (Jira webhook at /webhook)", cfg.host, cfg.port, cfg.public_url)
+    log.info("listening on http://%s:%d; the page is %s (Jira webhook at %s/webhook)", cfg.host, cfg.port, cfg.local_url,
+             cfg.public_url)
     # Stopped by SIGTERM (systemd, `make down`) or Ctrl+C: nothing new is taken, the runs in progress
     # finish, and what is queued starts again with the server. A second signal stops those runs now.
     stop, hurry = threading.Event(), threading.Event()

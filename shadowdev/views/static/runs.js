@@ -38,7 +38,7 @@ ShadowDev.mount(() => {
     if (n !== latest) return;
     if (!response || !response.ok) {
       return ShadowDev.stale(response && response.status === 401
-        ? "You were signed out, so what is shown here is no longer updated. Reload the page to sign in again."
+        ? "This browser is no longer signed in, so what is shown here is no longer updated. Open ShadowDev again from its icon."
         : "ShadowDev is not answering, so what is shown here may be out of date. Trying again…");
     }
     ShadowDev.stale("");

@@ -1,28 +1,32 @@
 """Usage:
-    python -m shadowdev            # the server: web page at PUBLIC_URL, Jira webhook at /webhook
-    python -m shadowdev --reload   # the same, restarted whenever ShadowDev's code or .env changes (development)
-    python -m shadowdev dry-run --summary "..." [--description "..."] [--type Bug|Task] [--note "..."]
-                                [--project NAME] [--as DEVELOPER]
+    python -m shadowdev            # the server: the page on this computer, the Jira webhook at /webhook
+    python -m shadowdev open [--print]  # open the page, signed in, with a link that works once (or only print the link)
+    python -m shadowdev --reload   # the server, restarted whenever ShadowDev's code changes (development)
+    python -m shadowdev dry-run --summary "..." [--description "..."] [--type Bug|Task] [--note "..."] [--project NAME]
                                    # try the pipeline on a made-up issue; nothing goes to Jira or GitHub
     python -m shadowdev backup     # a copy of the database in data/backups/, safe while the server runs
     python -m shadowdev audit [--since YYYY-MM-DD] [--format csv|json]
-                                   # who ran what, with which accounts, how it ended and its cost, on standard output
-    python -m shadowdev rotate-key # encrypt the stored tokens again with the first key of SHADOWDEV_SECRET_KEY
-    python -m shadowdev addresses  # where the server answers on this machine, the page developers open and its log, as JSON
+                                   # what ran, with which accounts, how it ended and its cost, on standard output
+    python -m shadowdev rotate-key # encrypt everything stored with a new key (with the server stopped)
+    python -m shadowdev import-env FILE  # take the key and settings of an older ShadowDev's .env; the file stays as it is
+    python -m shadowdev addresses  # where the server answers on this machine, its page and its log, as JSON
                                    # (for the desktop tray, deploy/desktop/shadowdev-tray.py)
-    python -m shadowdev init       # write .env from .env.example with a new key, unless there is one; prints it as JSON
 
-A checkout keeps .env, data/ and worktrees/ beside the code; the installed .deb (the `shadowdev` command) keeps
-.env in ~/.config/shadowdev/ and the others in ~/.local/share/shadowdev/ (config.places).
+Nothing has to be set up first: the first start makes its key (startup.py), and the page has the rest. A checkout keeps
+data/ and worktrees/ beside the code; the installed .deb (the `shadowdev` command) in ~/.local/share/shadowdev/
+(config.places).
 """
 import argparse
 import json
 import logging
+import urllib.request
+import webbrowser
 from pathlib import Path
 
 from .audit import since_of
-from .config import ENV_FILE, INSTALLED, PROJECT_ROOT, Config, create_env_file, read_settings
+from .config import INSTALLED, STATE_DIR, Config, check_tools
 from .repositories.database import COPY_DAYS
+from .startup import import_env, load_config, replace_key
 
 
 def day(text: str) -> float:
@@ -34,17 +38,36 @@ def day(text: str) -> float:
 
 
 def addresses(cfg: Config) -> dict[str, str]:
-    """`local`: where the server answers on this machine (its /health); `page`: what developers open; `log`: today's log."""
+    """`local`: where the server answers on this machine (its /health); `page`: the page; `log`: today's log."""
     host = "127.0.0.1" if cfg.host in ("", "0.0.0.0", "::") else cfg.host  # noqa: S104 (listening on all: asked here)
     host = f"[{host}]" if ":" in host else host
-    return {"local": f"http://{host}:{cfg.port}", "page": cfg.public_url, "log": str(cfg.data_dir / "logs" / "shadowdev.log")}
+    return {"local": f"http://{host}:{cfg.port}", "page": cfg.local_url, "log": str(cfg.data_dir / "logs" / "shadowdev.log")}
+
+
+def answers(cfg: Config) -> bool:
+    """Whether the server is running."""
+    try:
+        with urllib.request.urlopen(addresses(cfg)["local"] + "/health", timeout=3):  # noqa: S310 (this machine's own server)
+            return True
+    except OSError:
+        return False
+
+
+def link(cfg: Config) -> str:
+    """Opens the page signed in, once: who can run this can read ShadowDev's files, which is what counts here."""
+    from .app import database
+    from .repositories.sessions import SessionRepository
+
+    return f"{cfg.local_url}/open?key={SessionRepository(database(cfg)).create_link()}"
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m shadowdev")
     parser.add_argument("--reload", action="store_true",
-                        help="restart the server whenever ShadowDev's code or .env changes (for development)")
+                        help="restart the server whenever ShadowDev's code changes (for development)")
     commands = parser.add_subparsers(dest="command")
+    opener = commands.add_parser("open", help="open the page in the browser, signed in")
+    opener.add_argument("--print", action="store_true", dest="only_print", help="only print the link: it works once, for five minutes")
     dry = commands.add_parser("dry-run", help="run the pipeline on a made-up issue, without Jira or GitHub")
     dry.add_argument("--summary", required=True, help="the made-up issue's title")
     text = dry.add_mutually_exclusive_group()
@@ -53,14 +76,14 @@ def main() -> None:
     dry.add_argument("--type", default="Bug", choices=["Bug", "Task", "Story"], help="issue type (default Bug)")
     dry.add_argument("--note", default="", help="a developer's note for Claude, as on the Run issues now form")
     dry.add_argument("--project", help="project name, e.g. marketplace (default: your only one)")
-    dry.add_argument("--as", dest="who", help="developer: name, GitHub login or Jira account ID (default: the only one)")
     commands.add_parser("backup", help="copy the database to data/backups/ (safe while the server runs)")
-    audit = commands.add_parser("audit", help="write every developer's kept runs, with their cost, as CSV or JSON")
+    audit = commands.add_parser("audit", help="write the kept runs, with their cost, as CSV or JSON")
     audit.add_argument("--since", type=day, default="", help="only runs updated on or after this day, YYYY-MM-DD (default: all kept)")
     audit.add_argument("--format", dest="way", choices=["csv", "json"], default="csv", help="default csv")
-    commands.add_parser("rotate-key", help="encrypt the stored tokens again with the first key of SHADOWDEV_SECRET_KEY")
-    commands.add_parser("addresses", help="where the server answers here, the page developers open and its log, as JSON")
-    commands.add_parser("init", help="write .env from .env.example with a new key, unless there is one")
+    commands.add_parser("rotate-key", help="encrypt everything stored with a new key (stop the server first)")
+    commands.add_parser("addresses", help="where the server answers here, its page and its log, as JSON")
+    old = commands.add_parser("import-env", help="take the key and settings of an older ShadowDev's .env file")
+    old.add_argument("file", type=Path)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(threadName)s %(message)s")
@@ -70,24 +93,26 @@ def main() -> None:
         from .reload import watch
 
         return watch([])  # the server itself runs in a child process, restarted on changes
-    if args.command == "init":
-        created = create_env_file(ENV_FILE, PROJECT_ROOT / ".env.example")
-        return print(json.dumps({"env": str(ENV_FILE), "created": created}))
-    if INSTALLED and not ENV_FILE.exists():
-        raise SystemExit(f"No settings yet: run `shadowdev init`, then fill in {ENV_FILE} (INSTALL.md, step 2)")
-    cfg = Config.from_env(read_settings(ENV_FILE))
+    if args.command == "import-env":
+        kept = import_env(args.file, STATE_DIR / "data")
+        return print(f"imported: {', '.join(kept) or 'only its key'}. Restart the server if it is running.")
+    cfg = load_config()
     if args.command == "addresses":
         return print(json.dumps(addresses(cfg)))
-    if args.command in ("backup", "rotate-key"):
+    if args.command == "open":
+        if args.only_print:
+            return print(link(cfg))
+        if not answers(cfg):
+            raise SystemExit(f"ShadowDev is not running: start it with {'its icon' if INSTALLED else 'make up'} first")
+        webbrowser.open(link(cfg))
+    elif args.command == "backup":
         from .app import database
 
-        db = database(cfg)
-        if args.command == "backup":
-            print(f"backed up to {db.backup()} (kept {COPY_DAYS} days; its tokens open only with this key)")
-        else:
-            count = db.rotate()
-            print(f"{count} stored value(s) encrypted with the new key, and the copies of the database deleted.\n"
-                  "Now remove the old key from SHADOWDEV_SECRET_KEY in .env, and restart the server.")
+        print(f"backed up to {database(cfg).backup()} (kept {COPY_DAYS} days; its tokens open only with the key)")
+    elif args.command == "rotate-key":
+        if answers(cfg):
+            raise SystemExit("Stop the server first: it would go on with the old key")
+        print(f"{replace_key(cfg)} stored value(s) encrypted with a new key, and the copies of the database deleted")
     elif args.command == "audit":
         from . import audit as audit_log
         from .app import database
@@ -102,13 +127,13 @@ def main() -> None:
 
         description = args.description_file.read_text() if args.description_file else args.description
         db = database(cfg)
-        dry_run(cfg, UserRepository(db), ProjectRepository(db), args.project, args.who,
-                args.type, args.summary, description, args.note.strip())
+        dry_run(cfg, UserRepository(db), ProjectRepository(db), args.project, args.type, args.summary, description, args.note.strip())
     else:
         from .automation import sandbox
         from .logfiles import write_to_files
         from .server import serve
 
+        check_tools()
         write_to_files(cfg.data_dir / "logs")
         sandbox.probe(cfg)  # logs which resource limits runs get
         serve(cfg)

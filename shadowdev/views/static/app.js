@@ -7,7 +7,7 @@
 // Each part of a page has its script register with ShadowDev.mount(fn): fn runs now and after every
 // swap, and what it returns (a function) is called before the next swap, to stop its timers, streams and
 // listeners on document. A part whose fn throws is reported and dropped: it does not run again on this page.
-// Without scripts every link and form works as a plain one; pages outside the app (signing in, Atlassian)
+// Without scripts every link and form works as a plain one; pages outside the app (opening it, Microsoft)
 // and forms marked data-reload load in full.
 (() => {
   const mounts = new Set();  // the parts of the page: one entry per mount call, for as long as the page is loaded
@@ -60,7 +60,7 @@
     if (p.textContent !== text) p.textContent = text;
   };
   const failure = status => ({
-    401: "You were signed out. Reload the page to sign in again.",
+    401: "This browser is no longer signed in. Open ShadowDev again from its icon.",
     403: "That was refused. Reload the page and try again.",
     413: "The form is too large.",
     429: "Too many requests. Wait a moment, then try again.",

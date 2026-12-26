@@ -1,5 +1,4 @@
 import re
-from collections.abc import Callable
 from urllib.parse import urlencode
 
 from .refusals import guarded
@@ -10,15 +9,15 @@ ATTACHMENT_ID_RE = re.compile(r"[0-9]{1,20}")
 
 class Jira:
     """Jira Cloud REST client (API v2, so comments and text fields take plain strings),
-    acting as one developer through their OAuth grant (see atlassian.py)."""
+    acting as one of the developer's accounts (see atlassian.py)."""
 
-    def __init__(self, api_base: str, access_token: Callable[[], str], credential: str | None = None):
-        self.api_base = api_base.rstrip("/")  # https://api.atlassian.com/ex/jira/<cloud id>
-        self._access_token = access_token  # called per request, so it can refresh
+    def __init__(self, api_base: str, authorization: str, credential: str | None = None):
+        self.api_base = api_base.rstrip("/")  # the site's address, or https://api.atlassian.com/ex/jira/<cloud id>
+        self._authorization = authorization  # the header
         self._credential = credential  # the account's refusals.key ("jira:<id>"): one Jira keeps refusing is not used again
 
     def _request(self, method: str, path: str, body: dict | None = None):
-        headers = {"Authorization": f"Bearer {self._access_token()}"}
+        headers = {"Authorization": self._authorization}
         return guarded(self._credential, "Jira", request_json, method, self.api_base + path, headers, body, "Jira")
 
     def myself(self) -> dict:
@@ -48,7 +47,7 @@ class Jira:
             raise ValueError(f"not an attachment ID: {attachment_id!r}")
         return guarded(self._credential, "Jira", download,
                        f"{self.api_base}/rest/api/2/attachment/content/{attachment_id}?redirect=false",
-                       {"Authorization": f"Bearer {self._access_token()}"}, max_bytes, "Jira")
+                       {"Authorization": self._authorization}, max_bytes, "Jira")
 
     def search(self, jql: str, fields: list[str], limit: int = 200) -> list[dict]:
         """Issues matching the JQL (enhanced search; the old /search endpoints are gone), with these

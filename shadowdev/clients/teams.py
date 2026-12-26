@@ -1,4 +1,4 @@
-"""Microsoft Teams as the developer, through Microsoft Graph and the server's Entra app, behind Slack's methods
+"""Microsoft Teams as the developer, through Microsoft Graph and an Entra app (clients/oauth.py), behind Slack's methods
 (clients/slack.py). The account's token is the grant's refresh token; its access tokens are kept in memory only."""
 import html
 import re
@@ -29,8 +29,8 @@ class Grants:
         self._refresh: Callable[[str], Tokens] | None = None
         self._save: Callable[[str, str], None] = lambda old, new: None
 
-    def use(self, refresh: Callable[[str], Tokens] | None, save: Callable[[str, str], None]) -> None:
-        """`refresh`: the Entra app's (clients/oauth.py), None without one; `save(old, new)`: the refresh token it replaces."""
+    def use(self, refresh: Callable[[str], Tokens], save: Callable[[str, str], None]) -> None:
+        """`refresh`: the Entra app's (clients/oauth.py); `save(old, new)`: the refresh token it replaces."""
         with self._lock:
             self._tokens, self._refresh, self._save = {}, refresh, save
 
@@ -40,7 +40,7 @@ class Grants:
             if known and known.expires_at - MARGIN_SECONDS > time.time():
                 return known.access_token
             if not self._refresh:
-                raise HTTPError("this server has no app for Teams (OAUTH_APPS)", 400)
+                raise HTTPError("there is no app for Teams (Server tab)", 400)
             REFUSALS.check(key(refresh_token), "Teams")
             latest = known.refresh_token if known else refresh_token
             try:

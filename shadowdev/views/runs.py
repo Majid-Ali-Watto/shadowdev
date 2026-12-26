@@ -44,7 +44,7 @@ def runs_panel(max_parallel_runs: int, joined: list[Project], csrf: str, answeri
     k, other = map(esc, example_keys(joined))
     return f"""<section class="card">
   <div class="card-head"><h3>Run issues now</h3></div>
-  <p class="muted">For issues assigned to you before you joined. New assignments start by themselves; up to
+  <p class="muted">For issues assigned to you before you added the project. New assignments start by themselves; up to
     {max_parallel_runs} of your runs work at the same time.</p>
   <form method="post" action="/run" id="run-form">{hidden}
 <label>Issue keys<span class="sub">Separated by commas, with ranges: <code>{k}-1 to {k}-10 except {k}-3</code>. Of a

@@ -17,7 +17,7 @@ from ..views.components import THEMES
 MAX_FORM_BYTES = 64_000
 COOKIE = "shadowdev_session"
 THEME_COOKIE = "shadowdev_theme"  # set by the page's theme switcher (views/static/theme.js)
-LOOPBACK = ("localhost", "127.0.0.1")  # the names a developer on this machine may open the server by
+LOOPBACK = ("localhost", "127.0.0.1")  # the names the page is opened by: only on this computer
 _ID = re.compile(r"[0-9]{1,18}")  # ASCII digits only: str.isdigit() accepts "²", and int() then fails
 
 
@@ -40,8 +40,8 @@ class RequestCut(ConnectionError):
 class Route:
     """One entry of routes.ROUTES: its handler, and what anyone may do with it.
 
-    `anonymous`: the route does work for someone who has not signed in (the login page, the sign-in,
-    the webhook, health). Such a route must have a `limit`: the requests one client may make to its
+    `anonymous`: the route does work for a browser without a session (how to open the page, the link that
+    does, the webhook, health). Such a route must have a `limit`: the requests one client may make to its
     path in a minute (routes/ratelimit.py). A limit may also be set on a signed-in route that sends
     messages out."""
     handler: Callable[["Request"], None]
@@ -57,8 +57,6 @@ class Request:
         self.path = url.path
         self.query = parse_qs(url.query)
         self.headers = handler.headers
-        self._https = app.cfg.public_url.startswith("https://")
-        self._secure = "; Secure" if self._https else ""
         self.sent = False  # a response went out
         self._renewed: list[tuple[str, str]] = []  # the session cookie again, when the session was renewed
 
@@ -84,10 +82,15 @@ class Request:
         value = self.cookie(THEME_COOKIE)
         return value if value in THEMES else ""
 
+    def on_this_computer(self) -> bool:
+        """The browser asked for this computer by its own name. What comes through a tunnel or proxy (PUBLIC_URL) has
+        another one, and so does another site's name pointed here (DNS rebinding)."""
+        return urlsplit(f"//{self.headers.get('Host') or ''}").hostname in LOOPBACK
+
     def session(self, renew: bool = True) -> tuple[str, int, str] | None:
-        """(cookie token, user ID, csrf) of the browser's live session. Using it renews it,
+        """(cookie token, user ID, csrf) of the browser's live session, on this computer only. Using it renews it,
         unless `renew` is off (a page refreshing itself is not the developer using it)."""
-        token = self.cookie(COOKIE)
+        token = self.cookie(COOKIE) if self.on_this_computer() else None
         found = self.app.sessions.get(token) if token else None
         if found and renew and not self._renewed and self.app.sessions.renew(token):
             self._renewed.append(("Set-Cookie", self.set_cookie(COOKIE, token, SESSION_SECONDS)))
@@ -116,25 +119,21 @@ class Request:
             return None
 
     def same_origin(self) -> bool:
-        """The form came from ShadowDev's own page: its PUBLIC_URL origin. Host is not trusted (a proxy
-        may rewrite it, and a page on another site can send any Host it likes). On this machine, the
-        same server by either loopback name (make dev, a browser on 127.0.0.1) counts too."""
+        """The form came from ShadowDev's own page, which is opened by either loopback name."""
         origin = self.headers.get("Origin")
         if origin is None:
             return True  # browsers send Origin on every form post, so a request without one is not a form's
-        public = urlsplit(self.app.cfg.public_url)
-        allowed = {self.app.cfg.public_url}
-        if public.hostname in LOOPBACK:
-            port = f":{public.port}" if public.port else ""
-            allowed |= {f"{public.scheme}://{name}{port}" for name in LOOPBACK}
-        return origin.rstrip("/") in allowed
+        # The port the browser used, not the setting: Docker may publish another. A browser can't be made to send a false Host.
+        port = (self.headers.get("Host") or "").rpartition(":")[2]
+        own = {f"http://{name}{f':{port}' if port.isdigit() else ''}" for name in LOOPBACK}
+        return self.on_this_computer() and origin.rstrip("/") in own
 
     # Responding
 
     def set_cookie(self, name: str, value: str, max_age: int, path: str = "/") -> str:
-        """A Set-Cookie value. Lax, not Strict: the browser must send it when Atlassian redirects
-        back to the callback. Cross-site form posts are still refused (Lax, CSRF tokens, Origin check)."""
-        return f"{name}={value}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}{self._secure}"
+        """A Set-Cookie value. Lax, not Strict: the browser must send it when Microsoft redirects back to the callback.
+        Cross-site form posts are still refused (Lax, CSRF tokens, Origin check). Not Secure: it never leaves this computer."""
+        return f"{name}={value}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}"
 
     def send(self, status: int, body: bytes, content_type: str, headers: list[tuple[str, str]] = ()) -> None:
         h = self.handler
@@ -143,9 +142,7 @@ class Request:
         h.send_header("Content-Type", content_type)
         h.send_header("Content-Length", str(len(body)))
         h.send_header("X-Content-Type-Options", "nosniff")
-        if self._https:
-            h.send_header("Strict-Transport-Security", "max-age=31536000")
-        for name, value in [*self._renewed, *headers]:  # a route's own cookie (signing out) comes last, and wins
+        for name, value in [*self._renewed, *headers]:  # a route's own cookie comes last, and wins
             h.send_header(name, value)
         h.end_headers()
         h.wfile.write(body)
@@ -181,8 +178,6 @@ class Request:
                             ("X-Content-Type-Options", "nosniff"), ("X-Accel-Buffering", "no"),  # nginx: don't hold it back
                             ("Connection", "close"), *self._renewed]:
             h.send_header(name, value)
-        if self._https:
-            h.send_header("Strict-Transport-Security", "max-age=31536000")
         h.end_headers()
         h.wfile.flush()
 

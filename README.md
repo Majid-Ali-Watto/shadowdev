@@ -2,7 +2,7 @@
 
 # ShadowDev
 
-A team server that works on the Jira bugs and tasks assigned to you, **as you**: Claude Code
+An app for your own computer that works on the Jira bugs and tasks assigned to you, **as you**: Claude Code
 analyses the issue, changes the project's repos, their tests run in a sandbox, and a PR is opened
 with your own GitHub token.
 
@@ -18,19 +18,20 @@ flowchart LR
 | know what it does, in two minutes | [FEATURES.md](FEATURES.md) |
 | run it for the first time (Linux, macOS, Windows) | [INSTALL.md](INSTALL.md) |
 | use it: accounts, projects, runs, switches, Slack reviews | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) |
-| run the server: `.env`, webhooks, backups, the key, deployment checklist | [docs/ADMIN.md](docs/ADMIN.md) |
+| look after it: the Server tab, webhooks, backups, the key | [docs/ADMIN.md](docs/ADMIN.md) |
 | know what it guards and how | [docs/SAFETY.md](docs/SAFETY.md) |
 | change its code: layout, layers, tests | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [CLAUDE.md](CLAUDE.md) |
-| run it as a service | [deploy/README.md](deploy/README.md) |
+| have it start by itself | [deploy/README.md](deploy/README.md) |
 | know what personal data it stores | [PRIVACY.md](PRIVACY.md) |
 
 ## In short
 
-- One server for the whole team. Each developer signs in with Jira (or GitHub, GitLab, Gitea, Linear or Azure Boards) and
-  connects their code host (GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo) and AI accounts (Claude, or OpenAI, Gemini, Grok, DeepSeek, Mistral, Groq, OpenRouter, a local
-  model), as many of each as they use (office and personal). Slack, Mattermost, Teams, Discord, Google Chat and email tell them and their team.
-- Projects live on the web page: paste the repo URLs and Jira keys. Each developer joins with the
-  accounts it should run with, and chooses what to automate.
+- For one person, on their own computer: no sign-up, no server to share, no settings file. Connect as many accounts as you
+  use (office and personal) of each kind: issue trackers (Jira, or GitHub, GitLab, Gitea, Linear, Azure Boards), code hosts
+  (GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo), AI (Claude, or OpenAI, Gemini, Grok, DeepSeek, Mistral, Groq,
+  OpenRouter, a local model) and chats (Slack, Mattermost, Teams, Discord, Google Chat, email).
+- Projects live on the web page: paste the repo URLs and Jira keys, pick the accounts it runs with (projects can share
+  them), and choose what to automate.
 - Python standard library plus `cryptography`. Claude and the tests run in a
   [bubblewrap](https://github.com/containers/bubblewrap) sandbox, and no code is kept after a run.
 
@@ -44,8 +45,9 @@ flowchart LR
   generated code can't change how it is committed or pushed.
 - **CI configuration is never pushed.** CI runs with the repository's secrets, so a workflow written from a ticket
   could leak them. Those edits are left to the developer.
-- **Every run uses its developer's own tokens.** A run can only reach repos that developer can already read, and its
-  clones are deleted when it ends.
+- **Every run uses your own tokens.** A run can only reach repos you can already read, and its clones are deleted when it ends.
+- **No password, no settings file.** The page opens with a link that works once, made by a command only you can run, and
+  answers only on this computer. Settings and tokens are kept in its database, encrypted.
 
 The details and known limits are in [docs/SAFETY.md](docs/SAFETY.md).
 
@@ -61,6 +63,7 @@ stage and PR links) and sees only your own runs. See [the user guide](docs/USER-
 
 ```bash
 make up        # the server in the terminal (make upd: in the background; make down: stop)
+make open      # its page, signed in
 make test      # all tests
 make lint      # ruff
 make dry S="Login button does nothing"   # the real pipeline on a made-up issue; nothing sent

@@ -1,6 +1,5 @@
-"""A developer's account: sign in with Jira, connect more Jira accounts and any number of GitHub
-and Claude accounts (e.g. personal and office), pause, and delete. Every token is checked
-against Jira, GitHub or Claude before it is saved."""
+"""The accounts ShadowDev works with: any number of each kind (e.g. personal and office), each usable in any number of
+projects; pausing; and deleting everything. Every token is checked where it is from before it is saved."""
 import re
 import secrets
 import shutil
@@ -8,25 +7,26 @@ import time
 
 from ..automation import limits as claude_limits
 from ..automation.agent import check_api, check_token, claude_config_dir, token_variable
-from ..clients.atlassian import AtlassianOAuth, access_token, jira_api_base, jira_credential
+from ..clients import atlassian
+from ..clients.atlassian import jira_credential
 from ..clients.chat import Webhook
 from ..clients.forges import commit_identity, forge
-from ..clients.jira import Jira
 from ..clients.messengers import messenger
+from ..clients.oauth import teams_app
 from ..clients.refusals import REFUSALS
 from ..clients.refusals import key as credential
 from ..clients.rest import HTTPError
 from ..clients.slack import SCOPES, Slack
 from ..clients.trackers import tracker_client
-from ..config import ANY_SITE, Config
+from ..config import Config
 from ..models import ai, limits
 from ..models.chat import kind_of
 from ..models.forge import GITHUB_COM, HOSTS, name_of
 from ..models.messenger import HOSTS as CHATS
-from ..models.messenger import TEAMS
+from ..models.messenger import SLACK, TEAMS
 from ..models.messenger import name_of as messenger_name
-from ..models.tokens import Tokens
-from ..models.tracker import SITES, Tracker, is_jira
+from ..models.settings import EMAIL_RE
+from ..models.tracker import EXAMPLES, NAMES, SITES, parse
 from ..models.user import ClaudeAccount, Site, SlackAccount, User
 from ..repositories.users import AccountInUse, UserRepository
 from .errors import UserError
@@ -34,6 +34,7 @@ from .run_queue import RunQueue
 
 MAX_ACCOUNTS = 10  # of each kind, per developer
 CAP_RE = re.compile(r"[0-9]{1,5}(\.[0-9]{1,2})?")  # US dollars
+NO_TEAMS = "ShadowDev has no app for Teams yet: give it one on the Server tab."
 ID_RE = re.compile(r"[0-9]{1,18}")
 
 
@@ -54,73 +55,79 @@ def form_id(value: str) -> int | None:
 
 
 class AccountService:
-    def __init__(self, cfg: Config, users: UserRepository, oauth: AtlassianOAuth, queue: RunQueue):
+    def __init__(self, cfg: Config, users: UserRepository, queue: RunQueue):
         self.cfg = cfg
         self.users = users
-        self.oauth = oauth
         self.queue = queue
 
-    def complete_jira(self, code: str, user: User | None) -> int:
-        """Finishes the Jira OAuth grant: the code Atlassian sent back becomes tokens for the Jira
-        sites the developer granted that this server allows. Without `user` it signs in (creating
-        the developer on first use); with it, it connects another Jira account to them.
-        Returns the developer's ID."""
+    def connect_tracker(self, user: User, kind: str, site: str, token: str, email: str = "") -> None:
+        """An issue tracker account: Jira (`email` and an API token), or another of models/tracker.KINDS (an access token)."""
+        token = without_whitespace(token)
+        if kind != "jira" and kind not in NAMES:
+            raise UserError("Choose one of the issue trackers.")
+        if not token:
+            raise UserError("Paste an API token of your account there.")
         try:
-            tokens = self.oauth.exchange(code)
-            granted = self.oauth.sites(tokens.access_token)
-            sites = [s for s in granted if self.cfg.allows_site(s.url)]
-            if not sites:
-                allowed = "any site" if self.cfg.jira_sites == (ANY_SITE,) else ", ".join(self.cfg.jira_sites)
-                raise UserError(f"None of the Jira sites you granted is enabled on this ShadowDev ({allowed}). "
-                                "Sign in again and choose one of those.")
-            me = Jira(jira_api_base(sites[0].cloud_id), lambda: tokens.access_token).myself()
+            me, found, secret, scoped = self._jira(site, email, token) if kind == "jira" else self._tracker(kind, site, token)
         except HTTPError as e:
-            raise UserError(f"Jira sign-in failed ({e.status}). Try again.") from None
-        if me.get("accountType") != "atlassian" or not me.get("accountId"):
-            raise UserError("Only Jira user accounts can sign in.")
-        return self._save_jira(me, sites, tokens, user)
-
-    def _save_jira(self, me: dict, sites: list[Site], tokens: Tokens, user: User | None) -> int:
-        if user and len(user.jira_accounts) >= MAX_ACCOUNTS \
-                and not any(a.account_id == me["accountId"] for a in user.jira_accounts):
+            raise UserError(f"{NAMES.get(kind, 'Jira')} did not accept this token for that site." if e.status in (401, 403)
+                            else f"{NAMES.get(kind, 'Jira')} could not be reached there ({e.status or e}).") from None
+        known = next((a for a in user.jira_accounts if a.account_id == me["accountId"]), None)
+        if not known and len(user.jira_accounts) >= MAX_ACCOUNTS:
             raise UserError(f"You can connect at most {MAX_ACCOUNTS} issue tracker accounts.")
+        # A token is of an account, not of a site: the other sites it was connected for work with the new one too.
+        sites = {s.cloud_id: s for s in (*(known.sites if known else ()), found)}
         try:
-            user_id = self.users.save_jira_account(user.id if user else None, me["accountId"],
-                                                   me.get("displayName") or me["accountId"], me.get("emailAddress") or "",
-                                                   sites, tokens)
-            saved = self.users.get(user_id)
-            for account in saved.jira_accounts if saved else ():
-                if account.account_id == me["accountId"]:
-                    REFUSALS.forgive(jira_credential(account.id))  # connected again: its grant may be used
-            self.users.record(user_id, ("Connected a Jira account" if is_jira(me["accountId"]) else "Connected an issue tracker account")
-                              if user else "Signed in")
-            return user_id
+            self.users.save_jira_account(user.id, me["accountId"], me.get("displayName") or me["accountId"],
+                                         me.get("emailAddress") or email.strip(), list(sites.values()), secret, scoped)
         except AccountInUse:
-            raise UserError("That account is already connected to another ShadowDev account. To move it here, "
-                            "sign in with it and delete that ShadowDev account first.") from None
+            raise UserError("That account belongs to someone else in this ShadowDev's database.") from None
+        for account in self.users.get(user.id).jira_accounts:
+            if account.account_id == me["accountId"]:
+                REFUSALS.forgive(jira_credential(account.id))  # connected again: it may be used
+        self.users.record(user.id, "Connected a Jira account" if kind == "jira" else "Connected an issue tracker account")
 
-    def complete_tracker(self, site: Tracker, code: str, user: User | None) -> int:
-        """`complete_jira` for an issue tracker beside Jira (models/tracker.py): only people of the site's organization
-        sign in, and the account works on every site of this server on that host that it belongs to."""
+    @staticmethod
+    def _jira(site: str, email: str, token: str) -> tuple[dict, Site, str, bool]:
+        """(the account, its site, what is kept as its token, whether the token has scopes)."""
+        url, email = atlassian.site_url(site), email.strip()
+        if not url:
+            raise UserError("Jira site: its address, like https://acme.atlassian.net.")
+        if not EMAIL_RE.fullmatch(email):
+            raise UserError("Jira needs the email address of your Atlassian account beside the token.")
         try:
-            tokens = self.oauth.others[site.host].exchange(code)
-            near = [t for t in SITES.values() if t.host == site.host and (t == site or site.kind != "azure")]  # Azure: an ID per site
-            clients = {t: tracker_client(t, lambda: tokens.access_token) for t in near}
-            sites = [t for t, client in clients.items() if client.is_member()]
-            if site not in sites:
-                raise UserError(f"Your account there is not a member of {site.name}.")
-            me = clients[site].myself()
+            cloud_id = atlassian.cloud_id(url)
+        except (HTTPError, ValueError):
+            raise UserError(f"There is no Jira site at {url}.") from None
+        secret, scoped = f"{email}:{token}", False
+        try:
+            me = atlassian.jira(url, cloud_id, secret, scoped).myself()
         except HTTPError as e:
-            raise UserError(f"Signing in with {site.name} failed ({e.status}). Try again.") from None
-        return self._save_jira(me, [Site(t.cloud_id, t.url, t.name) for t in sites], tokens, user)
+            if e.status not in (401, 403, 404):
+                raise
+            scoped = True  # a token with scopes is refused by the site itself
+            me = atlassian.jira(url, cloud_id, secret, scoped).myself()
+        if me.get("accountType") != "atlassian" or not me.get("accountId"):
+            raise UserError("Use the token of a person's Atlassian account.")
+        return me, Site(cloud_id, url, url.removeprefix("https://").removesuffix(".atlassian.net")), secret, scoped
+
+    @staticmethod
+    def _tracker(kind: str, address: str, token: str) -> tuple[dict, Site, str, bool]:
+        address = address.strip().rstrip("/")
+        found = parse(kind, address if "://" in address else f"https://{address}")
+        if not found:
+            raise UserError(f"{NAMES[kind]}: the address of your organization, group, workspace or user there, like "
+                            f"{EXAMPLES[kind]} (a host of your own is added on the Server tab first).")
+        client = tracker_client(found, token)
+        if not client.is_member():
+            raise UserError(f"Your account there is not a member of {found.name}, or the token may not read that.")
+        SITES[found.cloud_id] = found
+        return client.myself(), Site(found.cloud_id, found.url, found.name), token, False
 
     def remove_jira(self, user: User, jira_account_id: str) -> None:
         account = user.jira(form_id(jira_account_id))
         if not account:
-            raise UserError("That Jira account is not connected.")
-        if len(user.jira_accounts) == 1:
-            raise UserError("You sign in with this Jira account, so it can't be removed. "
-                            "To leave ShadowDev, delete your account.")
+            raise UserError("That issue tracker account is not connected.")
         self.queue.stop_runs(user.id, {p for p, s in user.subscriptions.items() if s.jira_account_id == account.id})
         self.users.remove_jira_account(user.id, account.id)
         self.users.record(user.id, "Removed a Jira account")
@@ -158,7 +165,8 @@ class AccountService:
         """A token under a label the developer already has replaces that account's token."""
         token = without_whitespace(token)
         if not shutil.which("claude"):
-            raise UserError("Claude Code is not installed on this server, which Claude accounts work through; ask its admin.")
+            raise UserError("Claude accounts work through Claude Code, which is not installed on this computer: install it, then "
+                            "restart ShadowDev.")
         if not token_variable(token):
             raise UserError("That is not a Claude token: use the sk-ant-oat… token from `claude setup-token`, "
                             "or an sk-ant-api… key from the Anthropic Console.")
@@ -242,16 +250,19 @@ class AccountService:
         self.users.record(user.id, f"Removed a {account.where} account", account.label)
 
     def connect_mattermost(self, user: User, token: str, host: str) -> None:
-        """The developer's own access token on one of the team's Mattermost servers, instead of Slack."""
+        """An access token of a Mattermost server."""
         token = without_whitespace(token)
         if host not in CHATS or not token:
-            raise UserError("Choose a Mattermost server of this ShadowDev, and paste an access token of yours there.")
+            raise UserError("Choose one of your Mattermost servers (Server tab), and paste an access token of yours there.")
         self._save_messenger(user, token, host)
 
     def connect_teams(self, user: User, code: str) -> None:
-        """The code Microsoft sent back becomes a grant to read and write the developer's Teams, instead of Slack."""
+        """The code Microsoft sent back becomes a grant to read and write the developer's Teams."""
+        app = teams_app(self.cfg)
+        if not app:
+            raise UserError(NO_TEAMS)
         try:
-            token = self.oauth.others[TEAMS].exchange(code).refresh_token
+            token = app.exchange(code).refresh_token
         except HTTPError as e:
             raise UserError(f"Connecting Teams failed ({e.status}). Try again.") from None
         self._save_messenger(user, token, TEAMS)
@@ -263,12 +274,17 @@ class AccountService:
             me = messenger(SlackAccount(token, "", "", host=host)).whoami()
         except HTTPError as e:
             raise UserError(f"{name} did not accept this ({e}).") from None
-        self.users.save_slack(user.id, token, me["user_id"], me["team"], host)
+        self._save_slack(user, token, me["user_id"], me["team"], host)
         self.users.record(user.id, "Saved a chat account", name)
+
+    def _save_slack(self, user: User, token: str, member: str, team: str, host: str = SLACK) -> None:
+        if len(user.slacks) >= MAX_ACCOUNTS and not any((a.host, a.team, a.user_id) == (host, team, member) for a in user.slacks):
+            raise UserError(f"You can connect at most {MAX_ACCOUNTS} chat accounts.")
+        self.users.save_slack(user.id, token, member, team, host)
 
     def connect_slack(self, user: User, token: str) -> None:
         """The developer's own Slack user token: review requests are posted, and mentions of them
-        read, as them. Saving another one replaces it."""
+        read, as them. One of each workspace."""
         token = without_whitespace(token)
         if not token.startswith("xoxp-"):
             raise UserError("Paste a Slack user token: it starts with xoxp-.")
@@ -277,12 +293,15 @@ class AccountService:
             me = Slack(token).whoami()
         except HTTPError as e:
             raise UserError(f"Slack did not accept this token ({e}). It needs the scopes {', '.join(SCOPES)}.") from None
-        self.users.save_slack(user.id, token, me["user_id"], me.get("team") or "Slack")
+        self._save_slack(user, token, me["user_id"], me.get("team") or "Slack")
         self.users.record(user.id, "Saved a Slack token", me.get("team") or "Slack")
 
-    def remove_slack(self, user: User) -> None:
-        self.users.remove_slack(user.id)
-        self.users.record(user.id, f"Removed the {user.slack.where if user.slack else 'Slack'} account")
+    def remove_slack(self, user: User, slack_account_id: str) -> None:
+        account = next((a for a in user.slacks if a.id == form_id(slack_account_id)), None)
+        if not account:
+            raise UserError("That chat account is not connected.")
+        self.users.remove_slack(user.id, account.id)
+        self.users.record(user.id, f"Removed a {account.where} account", account.team)
 
     def connect_chat(self, user: User, url: str) -> None:
         """The developer's own incoming webhook, where they are written to when they have no Slack: it is saved once
@@ -320,35 +339,8 @@ class AccountService:
         self.users.record(user.id, "Changed timing and limits")
 
     def delete_account(self, user: User) -> None:
-        """Stops the developer's runs in progress, then removes everything ShadowDev holds for
-        them. Projects they own pass to another member. Their access at Atlassian, GitHub and
-        Anthropic is theirs to revoke."""
+        """Stops the runs in progress, then removes everything ShadowDev holds for the user: accounts, projects and
+        runs. The tokens themselves are theirs to revoke."""
         self.queue.stop_runs(user.id)
         for key in self.users.delete(user.id):
             shutil.rmtree(claude_config_dir(self.cfg, key), ignore_errors=True)
-
-    # Atlassian's personal data reporting (services/privacy.py) says what to do with an account.
-
-    def erase_closed_jira(self, account_id: str) -> None:
-        """The Atlassian account was closed: erase what ShadowDev holds about it. It was the
-        developer's only Jira account: the whole developer goes, as when they delete their account."""
-        user_id = self.users.owner_of(account_id)
-        user = self.users.get(user_id) if user_id else None
-        account = next((a for a in user.jira_accounts if a.account_id == account_id), None) if user else None
-        if not account:
-            return
-        if len(user.jira_accounts) == 1:
-            return self.delete_account(user)
-        self.queue.stop_runs(user.id, {p for p, s in user.subscriptions.items() if s.jira_account_id == account.id})
-        self.users.remove_jira_account(user.id, account.id)
-        self.users.record(user.id, "A Jira account was removed: it was closed at Atlassian")
-
-    def refresh_jira_profile(self, account_id: str) -> None:
-        """The account's name or email changed at Atlassian: fetch them again, as the account."""
-        user_id = self.users.owner_of(account_id)
-        user = self.users.get(user_id) if user_id else None
-        account = next((a for a in user.jira_accounts if a.account_id == account_id), None) if user else None
-        if not account or not account.sites:
-            return
-        me = Jira(jira_api_base(account.sites[0].cloud_id), access_token(self.oauth, self.users, account.id)).myself()
-        self.users.update_jira_profile(account.id, me.get("displayName") or account_id, me.get("emailAddress") or "")

@@ -1,6 +1,5 @@
-"""Developers, and the Jira, GitHub, Claude and Slack accounts they connected (tokens encrypted), and
-their activity. Their subscriptions (the projects they joined) are in subscriptions.py, as
-`users.subscriptions`."""
+"""The developer, the Jira, GitHub, Claude and Slack accounts they connected (tokens encrypted), and their activity. Their
+subscriptions (the accounts and settings of each project) are in subscriptions.py, as `users.subscriptions`."""
 import logging
 import sqlite3
 import time
@@ -12,7 +11,6 @@ from ..models.activity import ACTIVITY_PAGE, PERIODS, TYPES, ActivityFilter, Act
 from ..models.forge import GITHUB_COM, host_of, path_of, slug
 from ..models.limits import Limits
 from ..models.messenger import SLACK, TEAMS
-from ..models.tokens import Tokens
 from ..models.user import ChatAccount, ClaudeAccount, GitHubAccount, JiraAccount, Site, SlackAccount, User
 from .database import Database
 from .subscriptions import SubscriptionRepository, pass_ownership, subscription_of
@@ -32,31 +30,72 @@ class UserRepository:
         self.subscriptions = SubscriptionRepository(db)
         self._unreadable: set[int] = set()  # developers whose stored tokens were reported as unreadable
 
-    # Jira accounts and sign-in
+    # Who uses this ShadowDev
+
+    def ids(self) -> list[int]:
+        """Everyone in the database: one, but for a database from when ShadowDev served a team."""
+        with closing(self.db.connect()) as conn:
+            return [r[0] for r in conn.execute("SELECT id FROM users ORDER BY id")]
+
+    def owner(self) -> int:
+        """Who the page belongs to: the one user, made on the first look, or the one of several who was chosen."""
+        with closing(self.db.connect()) as conn, conn:
+            row = conn.execute("SELECT id FROM users ORDER BY owner DESC, id LIMIT 1").fetchone()
+            return row[0] if row else conn.execute("INSERT INTO users (display_name) VALUES ('')").lastrowid
+
+    def set_owner(self, user_id: int) -> None:
+        with closing(self.db.connect()) as conn, conn:
+            conn.execute("UPDATE users SET owner = (id = ?)", (user_id,))
+            conn.execute("DELETE FROM sessions WHERE user_id != ?", (user_id,))
+
+    def owner_unknown(self) -> bool:
+        """Whether several people are in the database, and which of them is here was not said yet."""
+        with closing(self.db.connect()) as conn:
+            count, owners = conn.execute("SELECT COUNT(*), COALESCE(SUM(owner), 0) FROM users").fetchone()
+        return count > 1 and not owners
+
+    def merge(self, user_id: int, other_id: int) -> None:
+        """Everything of the other user becomes this one's, and the other is gone. What both have (the same code host
+        account, project or review) stays as this one has it."""
+        with closing(self.db.connect()) as conn, conn:
+            # The same code host login twice: the projects of the other use the one that stays.
+            for old, new in conn.execute("SELECT o.id, m.id FROM github_accounts o JOIN github_accounts m ON m.login = o.login "
+                                         "WHERE o.user_id = ? AND m.user_id = ?", (other_id, user_id)).fetchall():
+                conn.execute("UPDATE subscriptions SET github_account_id = ? WHERE github_account_id = ?", (new, old))
+            name = conn.execute("SELECT display_name FROM users WHERE id = ?", (other_id,)).fetchone()[0]
+            conn.execute("UPDATE claude_accounts SET label = substr(label, 1, 25) || ' (' || substr(?, 1, 10) || ' ' || id || ')' "
+                         "WHERE user_id = ? AND label IN (SELECT label FROM claude_accounts WHERE user_id = ?)", (name, other_id, user_id))
+            conn.execute("UPDATE projects SET owner_id = ? WHERE owner_id = ?", (user_id, other_id))
+            with_user = conn.execute("SELECT t.name FROM sqlite_master t JOIN pragma_table_info(t.name) c "
+                                     "WHERE t.type = 'table' AND c.name = 'user_id'").fetchall()
+            for (table,) in with_user:
+                if table not in ("sessions", "mcp_tokens"):
+                    conn.execute(f"UPDATE OR IGNORE {table} SET user_id = ? WHERE user_id = ?", (user_id, other_id))  # noqa: S608 (the schema's names)
+            conn.execute("DELETE FROM users WHERE id = ?", (other_id,))
+
+    # Issue tracker accounts
 
     def save_jira_account(self, user_id: int | None, account_id: str, display_name: str, email: str,
-                          sites: list[Site], tokens: Tokens) -> int:
-        """Connect an Atlassian account and the sites it reaches, or refresh it. `user_id` None: sign
-        in, creating the developer on first use. Returns the developer's ID. Raises AccountInUse
-        when it belongs to another developer."""
+                          sites: list[Site], token: str, scoped: bool = False) -> int:
+        """Connect an issue tracker account and the sites it reaches, or give it a new token. `user_id` None: of whoever
+        has it, else of a new user. Returns the user's ID. Raises AccountInUse when it belongs to another one."""
         with closing(self.db.connect()) as conn, conn:
             row = conn.execute("SELECT id, user_id FROM jira_accounts WHERE account_id = ?", (account_id,)).fetchone()
             if row and user_id is not None and row["user_id"] != user_id:
                 raise AccountInUse(account_id)
-            if user_id is None:  # the developer is named after the Jira account they first signed in with
+            if user_id is None:
                 user_id = row["user_id"] if row else conn.execute(
                     "INSERT INTO users (display_name, email) VALUES (?, ?)", (display_name, email)).lastrowid
-            secret = (self.db.encrypt(tokens.access_token), self.db.encrypt(tokens.refresh_token), tokens.expires_at)
+            conn.execute("UPDATE users SET display_name = ?, email = ? WHERE id = ? AND display_name = ''", (display_name, email, user_id))
+            values = (display_name, email, self.db.encrypt(token), int(scoped))
             if row:
                 jira_id = row["id"]
-                conn.execute("UPDATE jira_accounts SET display_name = ?, email = ?, access_token = ?, refresh_token = ?, "
-                             "expires = ?, profile_at = ?, lost = 0 WHERE id = ?",
-                             (display_name, email, *secret, time.time(), jira_id))
+                conn.execute("UPDATE jira_accounts SET display_name = ?, email = ?, token = ?, scoped = ?, lost = 0 WHERE id = ?",
+                             (*values, jira_id))
             else:
                 jira_id = conn.execute(
-                    "INSERT INTO jira_accounts (user_id, account_id, display_name, email, access_token, refresh_token, "
-                    "expires, profile_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (user_id, account_id, display_name, email, *secret, time.time())).lastrowid
+                    "INSERT INTO jira_accounts (user_id, account_id, display_name, email, token, scoped) VALUES (?, ?, ?, ?, ?, ?)",
+                    (user_id, account_id, *values)).lastrowid
             conn.executemany("INSERT INTO sites VALUES (?, ?, ?) ON CONFLICT (cloud_id) DO UPDATE SET "
                              "url = excluded.url, name = excluded.name", [(s.cloud_id, s.url, s.name) for s in sites])
             # Sites no longer granted are dropped; so are subscriptions that needed them.
@@ -88,59 +127,26 @@ class UserRepository:
                              (user_id, gone["display_name"], gone["email"]))
         self.db.forget_copies()
 
-    def update_jira_profile(self, jira_account_id: int, display_name: str, email: str) -> None:
-        """The account's name and email as Atlassian has them now; the developer too, if named after it."""
-        with closing(self.db.connect()) as conn, conn:
-            old = conn.execute("SELECT user_id, display_name, email FROM jira_accounts WHERE id = ?",
-                               (jira_account_id,)).fetchone()
-            if not old:
-                return
-            conn.execute("UPDATE jira_accounts SET display_name = ?, email = ?, profile_at = ? WHERE id = ?",
-                         (display_name, email, time.time(), jira_account_id))
-            conn.execute("UPDATE users SET display_name = ?, email = ? WHERE id = ? AND display_name = ? AND email = ?",
-                         (display_name, email, old["user_id"], old["display_name"], old["email"]))
-
-    # Personal data reporting (services/privacy.py)
-
-    def accounts_to_report(self, reported_before: float, limit: int) -> list[tuple[int, str, float]]:
-        """(Jira account ID, Atlassian account ID, when its profile was fetched) of the accounts last
-        reported before `reported_before`, least recently reported first."""
-        with closing(self.db.connect()) as conn:
-            return [tuple(r) for r in conn.execute(
-                "SELECT id, account_id, profile_at FROM jira_accounts WHERE reported_at < ? AND account_id != 'unknown' "
-                "AND NOT instr(account_id, '/') "  # an account of another tracker is not Atlassian's
-                "ORDER BY reported_at, id LIMIT ?", (reported_before, limit))]
-
-    def mark_reported(self, jira_account_ids: list[int], at: float) -> None:
-        with closing(self.db.connect()) as conn, conn:
-            conn.executemany("UPDATE jira_accounts SET reported_at = ? WHERE id = ?", [(at, i) for i in jira_account_ids])
-
-    def jira_account_ids(self) -> list[int]:
-        """Those of Atlassian accounts."""
-        with closing(self.db.connect()) as conn:
-            return [r[0] for r in conn.execute("SELECT id FROM jira_accounts WHERE NOT instr(account_id, '/') ORDER BY id")]
-
     def on_other_trackers(self) -> set[int]:
         """The developers with an account of a tracker beside Jira (models/tracker.py)."""
         with closing(self.db.connect()) as conn:
             return {r[0] for r in conn.execute("SELECT user_id FROM jira_accounts WHERE instr(account_id, '/')")}
 
-    def jira_tokens(self, jira_account_id: int) -> Tokens:
+    def jira_access(self, jira_account_id: int, cloud_id: str) -> tuple[str, str, bool]:
+        """(the site's address, the account's token, whether it has scopes); "" for what is not there (any more)."""
         with closing(self.db.connect()) as conn:
-            row = conn.execute("SELECT access_token, refresh_token, expires FROM jira_accounts WHERE id = ?",
-                               (jira_account_id,)).fetchone()
-        if not row:
-            raise RuntimeError("Jira account no longer connected")
-        return Tokens(self.db.decrypt(row[0]), self.db.decrypt(row[1]), row[2])
+            account = conn.execute("SELECT token, scoped FROM jira_accounts WHERE id = ?", (jira_account_id,)).fetchone()
+            site = conn.execute("SELECT url FROM sites WHERE cloud_id = ?", (cloud_id,)).fetchone()
+        return (site[0] if site else "", (self.db.decrypt(account["token"]) or "") if account else "",
+                bool(account and account["scoped"]))
 
-    def save_jira_tokens(self, jira_account_id: int, tokens: Tokens) -> None:
-        with closing(self.db.connect()) as conn, conn:
-            conn.execute("UPDATE jira_accounts SET access_token = ?, refresh_token = ?, expires = ?, lost = 0 WHERE id = ?",
-                         (self.db.encrypt(tokens.access_token), self.db.encrypt(tokens.refresh_token), tokens.expires_at,
-                          jira_account_id))
+    def tracker_sites(self) -> list[str]:
+        """The cloud IDs of the sites of trackers beside Jira (models/tracker.py)."""
+        with closing(self.db.connect()) as conn:
+            return [r[0] for r in conn.execute("SELECT cloud_id FROM sites WHERE instr(cloud_id, '/')")]
 
     def owner_of(self, account_id: str) -> int | None:
-        """The developer an Atlassian account belongs to."""
+        """The developer an issue tracker account belongs to."""
         with closing(self.db.connect()) as conn:
             row = conn.execute("SELECT user_id FROM jira_accounts WHERE account_id = ?", (account_id,)).fetchone()
         return row[0] if row else None
@@ -188,42 +194,42 @@ class UserRepository:
 
     def mark_lost(self, kind: str, account_id: int) -> None:
         """Its platform kept refusing the account (clients/refusals.py): `kind` "jira", "github" or
-        "claude" with the account's ID, or "slack" or "chat" with the developer's. Saving it again clears it."""
+        "claude" or "slack" with the account's ID, or "chat" with the developer's. Saving it again clears it."""
         table, column = {"jira": ("jira_accounts", "id"), "github": ("github_accounts", "id"),
-                         "claude": ("claude_accounts", "id"), "slack": ("slack_accounts", "user_id"),
+                         "claude": ("claude_accounts", "id"), "slack": ("slack_accounts", "id"),
                          "chat": ("chat_accounts", "user_id")}[kind]
         with closing(self.db.connect()) as conn, conn:
             conn.execute(f"UPDATE {table} SET lost = 1 WHERE {column} = ?", (account_id,))  # noqa: S608 (fixed names above)
 
     def save_slack(self, user_id: int, token: str, slack_user_id: str, team: str, host: str = SLACK) -> None:
-        """The developer's one Slack (Mattermost, Teams) account; saving again replaces it."""
+        """Add a Slack (Mattermost, Teams) account, or replace the token of the one of this member there."""
         with closing(self.db.connect()) as conn, conn:
             conn.execute("INSERT INTO slack_accounts (user_id, token, slack_user_id, team, host) VALUES (?, ?, ?, ?, ?) "
-                         "ON CONFLICT (user_id) DO UPDATE SET token = excluded.token, "
-                         "slack_user_id = excluded.slack_user_id, team = excluded.team, host = excluded.host, "
+                         "ON CONFLICT (user_id, host, team, slack_user_id) DO UPDATE SET token = excluded.token, "
                          "commands_seen = '', lost = 0",
                          (user_id, self.db.encrypt(token), slack_user_id, team, host))
 
     def renew_slack(self, old: str, new: str) -> None:
         """A token its chat replaced by itself: a Teams grant's refresh token (clients/teams.py)."""
         with closing(self.db.connect()) as conn, conn:
-            for row in conn.execute("SELECT user_id, token FROM slack_accounts WHERE host = ?", (TEAMS,)).fetchall():
+            for row in conn.execute("SELECT id, token FROM slack_accounts WHERE host = ?", (TEAMS,)).fetchall():
                 if self.db.decrypt(row["token"]) == old:
-                    conn.execute("UPDATE slack_accounts SET token = ? WHERE user_id = ?", (self.db.encrypt(new), row["user_id"]))
+                    conn.execute("UPDATE slack_accounts SET token = ? WHERE id = ?", (self.db.encrypt(new), row["id"]))
 
-    def commands_seen(self, user_id: int) -> str:
+    def commands_seen(self, slack_account_id: int) -> str:
         """The timestamp of the last message to themselves read for commands; "" before the first look."""
         with closing(self.db.connect()) as conn:
-            row = conn.execute("SELECT commands_seen FROM slack_accounts WHERE user_id = ?", (user_id,)).fetchone()
+            row = conn.execute("SELECT commands_seen FROM slack_accounts WHERE id = ?", (slack_account_id,)).fetchone()
         return row[0] if row else ""
 
-    def mark_commands_seen(self, user_id: int, ts: str) -> None:
+    def mark_commands_seen(self, slack_account_id: int, ts: str) -> None:
         with closing(self.db.connect()) as conn, conn:
-            conn.execute("UPDATE slack_accounts SET commands_seen = ? WHERE user_id = ?", (ts, user_id))
+            conn.execute("UPDATE slack_accounts SET commands_seen = ? WHERE id = ?", (ts, slack_account_id))
 
-    def remove_slack(self, user_id: int) -> None:
+    def remove_slack(self, user_id: int, slack_account_id: int) -> None:
+        """Projects that used it use the first of those left (ON DELETE SET NULL)."""
         with closing(self.db.connect()) as conn, conn:
-            conn.execute("DELETE FROM slack_accounts WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM slack_accounts WHERE id = ? AND user_id = ?", (slack_account_id, user_id))
 
     def save_chat(self, user_id: int, url: str) -> None:
         """The developer's one chat webhook; saving again replaces it."""
@@ -277,8 +283,8 @@ class UserRepository:
                     for row in conn.execute("SELECT id, paused, limits FROM users")}
 
     def _loaded(self, conn: sqlite3.Connection, row: sqlite3.Row) -> User | None:
-        """The developer, or None when one of their stored tokens cannot be decrypted (a v1 token
-        under another key, or a changed key): logged once, and left out, rather than stopping every
+        """The developer, or None when one of their stored tokens cannot be decrypted (another key
+        wrote it): logged once, and left out, rather than stopping every
         loop that reads all developers."""
         try:
             return self._load(conn, row)
@@ -286,7 +292,7 @@ class UserRepository:
             if row["id"] not in self._unreadable:
                 self._unreadable.add(row["id"])
                 log.exception("developer %s's stored tokens cannot be decrypted: they are left out until it is fixed "
-                              "(SHADOWDEV_SECRET_KEY changed?)", row["id"])
+                              "(was data/secret.key changed?)", row["id"])
             return None
 
     def _load(self, conn: sqlite3.Connection, row: sqlite3.Row) -> User:
@@ -306,11 +312,11 @@ class UserRepository:
                        for c in conn.execute("SELECT * FROM claude_accounts WHERE user_id = ? ORDER BY id", (uid,)))
         subs = {s["project_id"]: subscription_of(s)
                 for s in conn.execute("SELECT * FROM subscriptions WHERE user_id = ?", (uid,))}
-        s = conn.execute("SELECT * FROM slack_accounts WHERE user_id = ?", (uid,)).fetchone()
-        slack = SlackAccount(self.db.decrypt(s["token"]), s["slack_user_id"], s["team"], bool(s["lost"]), s["host"]) if s else None
+        slacks = tuple(SlackAccount(self.db.decrypt(s["token"]), s["slack_user_id"], s["team"], bool(s["lost"]), s["host"], s["id"])
+                       for s in conn.execute("SELECT * FROM slack_accounts WHERE user_id = ? ORDER BY id", (uid,)))
         c = conn.execute("SELECT * FROM chat_accounts WHERE user_id = ?", (uid,)).fetchone()
         chat = ChatAccount(self.db.decrypt(c["url"]), bool(c["lost"])) if c else None
-        return User(uid, row["display_name"], row["email"], bool(row["paused"]), jira, github, claude, subs, slack,
+        return User(uid, row["display_name"], row["email"], bool(row["paused"]), jira, github, claude, subs, slacks,
                     Limits.from_json(row["limits"]), chat)
 
     def set_paused(self, user_id: int, paused: bool) -> None:

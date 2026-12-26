@@ -3,7 +3,6 @@
 #   make service / service-remove                 Linux, run directly: the systemd unit shadowdev.service
 #   make docker-service / docker-service-remove   macOS, Windows (WSL2), Linux with Docker: Docker starts at
 #                                                 login or boot, and compose's restart policy starts ShadowDev
-# It never reads .env; it only checks that it is there.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -44,7 +43,6 @@ tool_path() {
 native_install() {
   [ "$(platform)" = linux ] || die "make service is for Linux run directly. Here, use: make docker-service"
   command -v systemctl >/dev/null || die "systemd is not running here: start ShadowDev with make upd instead"
-  [ -f "$ROOT/.env" ] || die "no .env: write it first (INSTALL.md, step 2)"
   [ -x "$ROOT/.venv/bin/python" ] || die "no .venv: run make install first"
   if [ -f "$ROOT/data/shadowdev.pid" ] && kill -0 "$(cat "$ROOT/data/shadowdev.pid")" 2>/dev/null; then
     die "a server started by make upd is running: stop it with make down first"

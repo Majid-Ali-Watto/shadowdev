@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Features](../FEATURES.md) · [Install](../INSTALL.md) · [User guide](USER-GUIDE.md) · [Admin](ADMIN.md) · [Safety](SAFETY.md) · [Architecture](ARCHITECTURE.md)
 
-For whoever runs the server. The first run, step by step, is [INSTALL.md](../INSTALL.md).
+Looking after ShadowDev on your computer. The first run, step by step, is [INSTALL.md](../INSTALL.md).
 
 ## Requirements
 
@@ -12,21 +12,24 @@ For whoever runs the server. The first run, step by step, is [INSTALL.md](../INS
 - **macOS, Windows, or Linux** in Docker: Docker Desktop (on Windows with WSL2), or Docker Engine
   with its compose plugin. The image brings all of the above, with node, npm and uv for the
   projects' commands ([Dockerfile](../Dockerfile), [deploy/README.md](../deploy/README.md), *Docker*)
-- No clones and no GitHub access of its own: every clone, push and PR uses the developer's token.
-  Developers bring their own Claude login, or another AI's API key
-- What the repos' setup and test commands need: for the marketplace, Node from `.nvmrc` with npm,
-  and `uv` (it fetches Python 3.12 itself)
+- No clones and no GitHub access of its own: every clone, push and PR uses your token
+- What the repos' setup and test commands need, e.g. Node with npm, or `uv`
 
 ## Setup
 
-[INSTALL.md](../INSTALL.md) is the first-run guide, for each system: the Jira sign-in app, `.env`,
-starting the server directly (Linux) or in Docker (macOS, Windows, Linux), checking the install,
-the first sign-in, and sharing it with the team. `make` lists every command; each is a short name
+[INSTALL.md](../INSTALL.md) is the first-run guide, for each system. `make` lists every command; each is a short name
 for the command shown.
 
-**Jira webhooks** start runs the moment an issue is assigned (without them, developers turn on
-*Poll Jira* in Settings). Per project, in its Jira site: **Settings → System → WebHooks → Create a
-WebHook**. The project's owner sees the values on their ShadowDev page:
+**Opening the page.** It has no password. `make open` (the desktop icon, or `make docker-open`) makes a link that works once,
+for a few minutes, and signs the browser in; only someone who can run commands as you can make one. The page answers only on
+`localhost`, never on the public address below.
+
+### Jira webhooks
+
+ShadowDev asks Jira for new assignments every 15 minutes (*Poll Jira* in Settings). A webhook starts runs the moment an issue is
+assigned, but Jira must reach your computer: put a tunnel with https in front (e.g. a named Cloudflare tunnel to
+`http://127.0.0.1:8080`) and save its address as **Public address** on the Server tab. Then, per project, in its Jira site:
+**Settings → System → WebHooks → Create a WebHook**, with the values on the project's card:
 
 - URL: `https://<your-address>/webhook?project=<id>`
 - Secret: the project's webhook secret
@@ -35,16 +38,15 @@ WebHook**. The project's owner sees the values on their ShadowDev page:
   the project's own issue types
 
 A per-project secret means a site's admin can only send events for that site's projects. The
-shared `https://<your-address>/webhook`, signed with `WEBHOOK_SECRET`, also works (one webhook
+shared `https://<your-address>/webhook`, signed with the Server tab's *Secret of the shared webhook*, also works (one webhook
 per site for all its projects; the site is read from the event).
 
 ## Try it without Jira: dry run
 
 Runs the real pipeline on the real repos for a made-up issue: clones of your base branches,
 Claude with your token, the sandboxed setup and tests, and the self-heal loop. Jira writes are
-printed instead of made, and nothing is committed, pushed or opened. You need to have signed in
-and connected GitHub and Claude on the web page. It runs with the accounts you joined the
-project with (or your first GitHub and Claude accounts).
+printed instead of made, and nothing is committed, pushed or opened. You need a project and
+your GitHub and Claude accounts on the web page. It runs with the project's accounts.
 
 ```bash
 python3 -m shadowdev dry-run --summary "Invoice total ignores the discount" \
@@ -54,7 +56,7 @@ python3 -m shadowdev dry-run --summary "Invoice total ignores the discount" \
 - `--note "Only the API"` adds a developer's note for Claude, as on the page
 - `--type Task` (or `Story`) tries the task flow; the default is `Bug`
 - `--description-file bug.txt` reads a longer description from a file
-- `--project` and `--as` choose the project (by name) and developer when there are several
+- `--project` chooses the project (by name) when there are several
 
 In Docker, run it in the container: `docker compose exec shadowdev python -m shadowdev dry-run --summary "..."`.
 
@@ -63,61 +65,41 @@ the command lists the changed files. The next dry run replaces it.
 
 ## Projects
 
-Developers add and edit projects on the web page (see the [User guide](USER-GUIDE.md)); nothing to restart. A
-Jira project key belongs to one project per Jira site. **Upgrading from v1**: on the first start,
-the database is upgraded in one transaction (a copy of the old one is kept as
-`data/shadowdev.db.v1-backup`). Developers keep their accounts, tokens, settings and run history,
-sign in again once, and each `projects/*.toml` becomes a project owned by its first subscriber,
-with its own webhook secret. The old `/webhook` keeps working. After that, `projects/` can be
-deleted, and so can `data/shadowdev.db.v1-backup` once all is well (ShadowDev deletes it itself after
-a week, or as soon as a developer or one of their accounts is removed).
+You add and edit projects on the web page (see the [User guide](USER-GUIDE.md)); nothing to restart. A
+Jira project key belongs to one project per Jira site.
 
-## Server: `.env`
+## The Server tab
 
-See [`.env.example`](../.env.example). `JIRA_SITES`: the Jira sites developers may sign in with and
-add projects on, comma-separated, e.g. `https://office.atlassian.net,https://home.atlassian.net`
-(`JIRA_BASE_URL`, v1's single site, still works). `*` allows any site, which lets anyone with an
-Atlassian account use the server and its machine. `ATLASSIAN_CLIENT_ID`,
-`ATLASSIAN_CLIENT_SECRET`, `PUBLIC_URL`, `SHADOWDEV_SECRET_KEY` (encrypts developers' tokens; see
-*Backups and the key* to change it),
-`WEBHOOK_SECRET` (optional: the shared `/webhook`; each project also has its own), `METRICS_TOKEN` (optional,
-at least 32 characters: turns on `/metrics`, see *Starting and stopping*), `ADMIN_EMAILS` (optional: the
-emails of the admins' Jira accounts, separated by commas; they get the *Metrics* tab, see *Starting and stopping*), `GIT_HOSTS` (optional: your own GitLab, Gitea or Forgejo,
-Bitbucket Data Center or GitHub Enterprise Server, `gitlab.acme.com=gitlab,git.acme.com=gitea,bb.acme.com=bitbucket-dc,github.acme.com=github`; the server must reach them over https with a certificate
-it trusts), `TRACKERS`, `OAUTH_APPS` and `CHAT_HOSTS` (optional: see *Sign-in apps*), `AI_ENDPOINTS` (optional: OpenAI-compatible AI APIs of your own, `ollama=http://localhost:11434/v1`; developers can
-then choose them, and only the addresses listed here and the built-in providers are ever sent a key or code), `HOST`, `PORT`, and,
-optional for emailing developers, `SMTP_HOST`, `SMTP_PORT` (587, STARTTLS; 465 for TLS from the start; a relay
-on `localhost` may be unencrypted), `SMTP_USERNAME`, `SMTP_PASSWORD` and `SMTP_FROM`.
+Everything the server itself needs, each field optional. It is saved in the database, encrypted, and used from the next run or
+request; the port and the address it listens on, from the next start. A saved secret is never shown again.
 
-### Sign-in apps: other issue trackers, and Teams
+| Setting | For |
+|---|---|
+| Code hosts | your own GitLab, Gitea or Forgejo, Bitbucket Data Center or GitHub Enterprise Server: `gitlab.acme.com=gitlab,git.acme.com=gitea,bb.acme.com=bitbucket-dc,github.acme.com=github`, over https with a certificate this computer trusts |
+| Mattermost servers | `chat.acme.com` |
+| AI models of your own | OpenAI-compatible APIs, `ollama=http://localhost:11434/v1`. Only these addresses and the built-in providers are ever sent a key or code |
+| Email | the SMTP account emails to you are sent from: port 587 with STARTTLS, 465 with TLS from the start; a relay on `localhost` may be unencrypted |
+| Sandbox | the memory, processes and `/tmp` of each command, the ports of this computer it may reach, the toolchains and caches it has |
+| Public address, secret of the shared webhook | *Jira webhooks*, above |
+| Metrics token | turns on `/metrics` for monitoring, at least 32 characters |
+| Port, Listens on | 8080 and `127.0.0.1` |
+| App for Microsoft Teams | below |
 
-`TRACKERS` lists your organization on each issue tracker beside Jira: `github=https://github.com/acme`,
-`gitlab=https://gitlab.com/acme`, `gitea=https://codeberg.org/acme`, `linear=https://linear.app/acme`,
-`azure=https://dev.azure.com/acme`; one on a host of your own is in `GIT_HOSTS` too. **Everyone in that organization can then sign
-in and use this server**, like everyone on a Jira site of `JIRA_SITES`, which may be empty when there is at least one tracker.
+`HOST` and `PORT` in the environment win over the saved ones: Docker's image sets `HOST`, and a port that is taken can be
+changed once with `PORT=8081 make up`.
 
-Each host needs ShadowDev registered there once as an OAuth app, in `OAUTH_APPS`, always with the callback
-`PUBLIC_URL/oauth/jira/callback`:
+### An app for Teams
 
-| Host | Where | Entry |
-|---|---|---|
-| `github.com`, GitHub Enterprise | *Settings → Developer settings → OAuth Apps* of the organization, which must approve the app | `github.com=ID:secret` |
-| `gitlab.com`, your GitLab | the group's *Settings → Applications*, confidential, scope `api` | `gitlab.com=ID:secret` |
-| `codeberg.org`, `gitea.com`, your Gitea | *Settings → Applications → OAuth2*, confidential | `codeberg.org=ID:secret` |
-| `linear.app` | *Settings → API → OAuth applications* | `linear.app=ID:secret` |
-| `dev.azure.com` | an app registration in Microsoft Entra, with Azure DevOps' `user_impersonation` | `dev.azure.com=ID:secret:tenant` |
-| `teams.microsoft.com` | an app registration in Microsoft Entra, with Graph's delegated `User.Read`, `User.ReadBasic.All`, `ChannelMessage.Send`, `ChannelMessage.Read.All`, `Chat.ReadWrite` and `offline_access`; `ChannelMessage.Read.All` needs an admin's consent | `teams.microsoft.com=ID:secret:tenant` |
+Teams takes no personal token, so it needs an app registration of your own in Microsoft Entra, with Graph's delegated `User.Read`,
+`User.ReadBasic.All`, `ChannelMessage.Send`, `ChannelMessage.Read.All`, `Chat.ReadWrite` and `offline_access`
+(`ChannelMessage.Read.All` needs an admin's consent) and the redirect address `http://localhost:8080/oauth/callback`. Save it as
+`client ID:secret:tenant`; the tenant is your organization's own ID or domain, never Microsoft's shared ones (`common`).
 
-The tenant is your own ID or domain; Microsoft's shared ones (`common`) are refused, as they would let anyone in. `CHAT_HOSTS`
-lists your own Mattermost servers (`chat.acme.com`), where developers connect with a personal access token
-(*System Console → Integrations* allows those).
-
-Timing and limits are each developer's own, on the **Settings** tab. Times are in minutes, with
-decimals for less (0.5 is 30 seconds): Poll Jira and its interval (default off, 15), how often GitHub
+Timing and limits are on the **Settings** tab. Times are in minutes, with
+decimals for less (0.5 is 30 seconds): Poll Jira and its interval (on, 15), how often GitHub
 (its PRs) and Slack (review requests) are each read (1 each, at least 0.25), how long review comments
 wait for more (2), and the Claude and setup/test command timeouts (30 each). Counts: runs at the same
-time (5; mind the machine: parallel runs mean parallel `npm ci` and test suites, and the server runs
-at most 20 in all) and fix attempts (3).
+time (5; mind the machine: parallel runs mean parallel `npm ci` and test suites) and fix attempts (3).
 
 ## Starting and stopping
 
@@ -131,32 +113,27 @@ is delivered again by Jira.
 
 `GET /health` answers `{"status": "ok"}` while the server runs and can read its database, for a
 reverse proxy or a monitor. The routes anyone can call without signing in are limited per client
-address and minute: `/` (the login page) 120, `/health` 60, starting a sign-in and the OAuth callback
+address and minute: `/` 120, `/health` 60, the link that opens the page and Teams' answer
 30 each, and `/webhook` 600; more are answered `429` with `Retry-After`. The test messages of a
 project are limited to 6 a minute. Behind a reverse proxy or tunnel on the same machine, the client
 is the address the proxy puts last in `X-Forwarded-For`.
 
-`GET /metrics` exists only with `METRICS_TOKEN` set in `.env` (without it the page is not found), and answers
+`GET /metrics` exists only with a metrics token saved on the Server tab (without it the page is not found), and answers
 Prometheus's text format to `Authorization: Bearer <the token>`, at most 30 times a minute per client address:
-`shadowdev_runs`, `_runs_cost_dollars` and `_runs_seconds` by status (the runs still kept: each developer's latest
+`shadowdev_runs`, `_runs_cost_dollars` and `_runs_seconds` by status (the runs still kept: the latest
 200 finished ones and all active ones, so they are gauges), `shadowdev_runs_working` (a worker is on them) and
 `_runs_waiting` (queued, waiting for their turn or a Claude usage limit), `shadowdev_slack_commands` (the kept
 Slack commands by kind and status) and when a run last changed. Counts
-only: no developer, project, issue or message. A stalled queue shows as `shadowdev_runs_waiting > 0` with
+only: no person, project, issue or message. A stalled queue shows as `shadowdev_runs_waiting > 0` with
 `shadowdev_runs_working == 0` for longer than a Claude limit's wait.
 
-The same numbers are on the **Metrics** tab of the page, for the developers whose Jira account has an email in
-`ADMIN_EMAILS` (Atlassian has verified it; no one else gets the tab or the numbers, and without the setting no one
-does). It is the same counts only, across every developer: it shows no names, projects or issues. It reads them when
-the page loads; *Refresh* reads them again.
+The same numbers are on the **Metrics** tab of the page. It reads them when the page loads; *Refresh* reads them again.
 
-`python -m shadowdev audit [--since YYYY-MM-DD] [--format csv|json]` (run it where the server's `.env` is, also while
-the server runs; in Docker, inside the container) writes every developer's kept runs, oldest first, to standard output: run,
-when it last changed, developer, project, issues, status, message, model, the GitHub and Claude accounts it worked
-with, seconds, cost and Claude turns. It is a command, not a page: whoever runs it can read the database already,
-and no developer sees another's runs. A run's log and note are not in it, and CSV cells that a spreadsheet would
-read as a formula start with `'`. Only the runs still kept (the latest 200 finished ones of each developer, see
-*Recent runs*) are in it, so write it to a file on a schedule (`umask 077; python -m shadowdev audit --since
+`python -m shadowdev audit [--since YYYY-MM-DD] [--format csv|json]` (also while
+the server runs; in Docker, inside the container) writes the kept runs, oldest first, to standard output: run,
+when it last changed, whose it is, project, issues, status, message, model, the GitHub and Claude accounts it worked
+with, seconds, cost and Claude turns. A run's log and note are not in it, and CSV cells that a spreadsheet would
+read as a formula start with `'`. Only the runs still kept (the latest 200 finished ones) are in it, so write it to a file on a schedule (`umask 077; python -m shadowdev audit --since
 2026-01-01 > audit.csv`) if you need the history. It holds personal data (names, accounts): keep it as private as
 a backup.
 
@@ -173,55 +150,29 @@ address. With nginx, `client_max_body_size`, `client_header_timeout` and `client
 
 ## The MCP server (read only)
 
-`POST /mcp` at the server's public address (`PUBLIC_URL/mcp`) answers developers' AI clients (USER-GUIDE, *Your AI client*).
-Nothing is set in `.env`. Each developer's token is kept only as a SHA-256 hash in the `mcp_tokens` table: a backup holds
-the hash, and deleting a developer removes it. Every request needs the token (`Authorization: Bearer`); a wrong, revoked, replaced or
+`POST /mcp` (`http://localhost:8080/mcp`) answers your AI clients (USER-GUIDE, *Your AI client*). Your token is kept only as a SHA-256 hash in the `mcp_tokens` table: a backup holds
+the hash. Every request needs the token (`Authorization: Bearer`); a wrong, revoked, replaced or
 expired one gets 401. A new token lasts 30, 90 (default) or 365 days (`mcp_tokens.expires`); tokens made before that
 column (schema 28) have no expiry and keep working until replaced or revoked. The endpoint is JSON-RPC 2.0 over plain HTTP answers (no event stream, `GET /mcp` is 405), refuses
 a body over 64 KB, checks Origin as the web page does, and answers at most 300 requests a minute per client address
-(`routes/mcp.py`). A reverse proxy must pass the `Authorization` header through, and the clients must reach `PUBLIC_URL`.
+(`routes/mcp.py`).
 
 ## Backups and the key
 
 Each schema change upgrades the database in place on the first start of the new version, and an
-upgrade can't be undone: `make backup` before updating ShadowDev (schema 26 added the accounts'
-refused-token flags).
+upgrade can't be undone: a copy is made in `data/backups/` first, by itself.
 
 `make backup` copies the database to `data/backups/`, safe while the server runs. A backup is
-readable only by ShadowDev's user, its tokens stay encrypted with `SHADOWDEV_SECRET_KEY`, and
-ShadowDev deletes it after 7 days, and at once when a developer is erased, so nothing removed lives
-on in a copy. To keep backups longer, copy them elsewhere, together with the key.
+readable only by you, its tokens stay encrypted, and
+ShadowDev deletes it after 7 days, and at once when an account is removed, so nothing removed lives
+on in a copy. To keep backups longer, copy them elsewhere, and the key apart from them.
 
-To change the key (it leaked, or a person who knew it left), without anyone connecting their
-accounts again:
+**The key** is `data/secret.key` (the .deb's: `~/.local/share/shadowdev/data/secret.key`), made by the first start and readable
+only by you. Without it the stored tokens can't be read, so keep a copy in your password manager. It protects copies of the
+database, not the computer: whoever can read your files can read both.
 
-1. `make key` prints a new one. In `.env`, put it **first**, before the old one:
-   `SHADOWDEV_SECRET_KEY=<new>,<old>`. The server reads with either and writes with the new one.
-2. `make rotate`: every stored token and webhook secret is encrypted again with the new key, in one
-   transaction, and the backups (encrypted with the old key) are deleted.
-3. Remove the old key from `.env`, and restart the server.
-
-## Jira sign-in app (once)
-
-Developers sign in through an OAuth 2.0 (3LO) app that the company registers once, with the scopes
-`read:jira-work`, `write:jira-work` and `read:jira-user` and the callback URL
-`PUBLIC_URL/oauth/jira/callback`. [INSTALL.md](../INSTALL.md), step 2, creates it click by click.
-Its **Distribution** must be set to **Sharing** for anyone but its owner to sign in; that also lets
-one app serve several Jira sites, e.g. the office one and developers' personal ones.
-
-`offline_access` is requested at sign-in, so ShadowDev gets a refresh token and keeps working
-without developers signing in again.
-
-**Personal data.** ShadowDev stores Atlassian accounts' IDs, names and emails, so in the app's
-**Distribution** settings answer *Does your app store personal data?* with **Yes**. It implements
-Atlassian's [personal data reporting API](https://developer.atlassian.com/cloud/jira/platform/user-privacy-developer-guide/):
-a background job reports every stored account once per cycle (7 days, or what Atlassian's
-`Cycle-Period` header says), 90 per request, at jittered times, resuming after restarts. A
-**closed** account is erased: its Jira account, tokens and the subscriptions using it, or, if it was
-the developer's only Jira account, the whole developer as on *Delete my ShadowDev account*. For an
-**updated** one, its name and email are fetched again. It authenticates with the stored accounts'
-own OAuth tokens, trying the next one if one is refused. [PRIVACY.md](../PRIVACY.md) says what is
-stored and where; its GitHub URL can be the app's privacy policy URL.
+To change the key (say, it leaked), without connecting your accounts again: stop the server, and `make rotate`. Everything stored
+is encrypted again with a new key, and the backups (encrypted with the old one) are deleted.
 
 ## Test gate: no new failures
 
@@ -242,28 +193,14 @@ all. For example, on this machine the documents and notifications services can't
 the system `unixodbc` package. If the base branch fails without writing any report, the run
 stops with an error asking you to fix the test command.
 
-## Deployment checklist
+## Keeping it safe
 
-ShadowDev holds every developer's tokens, so the machine and account it runs on are part of its
-security:
+ShadowDev holds the tokens of your accounts, so the account and computer it runs on are part of its security:
 
-- [ ] A **dedicated server or VM**, used for nothing else: no one's browser, SSH keys or personal
-      files on it
-- [ ] A **dedicated system user** (e.g. `shadowdev`) that is **not** in the `docker`, `sudo`, `lxd`
-      or `adm` groups; ShadowDev never needs root. Its home holds only ShadowDev, the toolchains
-      and caches
-- [ ] Install the toolchains as that user (nvm/node, uv, the `claude` CLI) and check that their
-      paths are in `SANDBOX_HOME_TOOLS` (the defaults cover nvm, uv, cargo, pyenv, volta, bun, pnpm)
-- [ ] `.env` readable only by that user (`chmod 600 .env`; `data/` and `worktrees/` are created
-      `700`). Keep a copy of `SHADOWDEV_SECRET_KEY` in your password manager or secret store
-- [ ] HTTPS in front (a reverse proxy or a named Cloudflare tunnel), with `PUBLIC_URL` set to it
-- [ ] Run it as a service so it survives reboots: `make service` (the systemd unit in `deploy/`), or
-      `make docker-service` in Docker; see [deploy/README.md](../deploy/README.md). The systemd
-      service's logs then go to the journal too
-- [ ] Point the reverse proxy's or a monitor's health check at `/health`; for run counts and a stalled-queue
-      alert, set `METRICS_TOKEN` and scrape `/metrics`
-- [ ] `make backup` on a schedule (e.g. a daily cron job), copied off the machine with the key kept
-      separately
-- [ ] Disk encryption, and OS updates (bubblewrap, git, the kernel)
+- [ ] Run it as your normal user, never root; `data/` and `worktrees/` are created `700`
+- [ ] Install `passt`, or run it in Docker, so tests can't reach the services on your `localhost`
+- [ ] Keep a copy of `data/secret.key` in your password manager, and `make backup` on a schedule, copied off the machine
+- [ ] Leave **Listens on** at `127.0.0.1`; a tunnel for Jira's webhooks is the only way in it needs
+- [ ] Disk encryption, a locked screen, and OS updates (bubblewrap, git, the kernel)
 - [ ] On GitHub: branch protection on `release/*` requiring an approving review
-- [ ] Developers use fine-grained GitHub tokens limited to the project repos
+- [ ] Use fine-grained GitHub tokens limited to the project repos, and Jira tokens with an expiry

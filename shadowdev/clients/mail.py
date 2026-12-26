@@ -1,5 +1,5 @@
 """Email to developers, about their own work (the questions a run asks them, tickets their status
-rules hold), through the server's SMTP account (SMTP_* in .env). Encrypted with TLS, except to a
+rules hold), through the server's SMTP account (SMTP_*, on the Server tab). Encrypted with TLS, except to a
 relay on this machine."""
 import smtplib
 import ssl

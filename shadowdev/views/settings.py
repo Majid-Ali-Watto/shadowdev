@@ -1,5 +1,4 @@
-"""The Settings tab: the developer's timing and limits, pausing automation, and deleting the ShadowDev
-account."""
+"""The Settings tab: timing and limits, pausing automation, and deleting everything."""
 from ..models.limits import BOUNDS, LABELS, MINUTES, Limits, number
 from ..models.user import User
 from .components import confirm, esc
@@ -53,7 +52,7 @@ def _limits_card(user: User, hidden: str) -> str:
         f'<h4 class="setting-group">{esc(heading)}</h4>'
         + (f"""<div class="setting">
   <div class="setting-text"><label for="limit-jira_polling">Poll Jira for new assignments</label>
-    <p class="hint" id="limit-jira_polling-hint">For a machine Jira's webhooks can't reach, like a laptop. Runs can
+    <p class="hint" id="limit-jira_polling-hint">Off: only with a Jira webhook, which needs an address Jira can reach. Runs can
       always be started from Run issues now. Projects on other issue trackers are always polled.</p></div>
   <input type="checkbox" class="switch" role="switch" id="limit-jira_polling" name="jira_polling"
     aria-describedby="limit-jira_polling-hint"{" checked" if limits.jira_polling else ""}>
@@ -79,7 +78,7 @@ def _limits_card(user: User, hidden: str) -> str:
     tag = f'<span class="tag {"ok" if changed else "off"}">{"customized" if changed else "defaults"}</span>'
     return f"""<section class="card limits">
   <div class="card-head"><h3>Timing and limits</h3>{tag}</div>
-  <p class="muted">Yours alone: how often ShadowDev looks for your work, and how much a run may take. Times are
+  <p class="muted">How often ShadowDev looks for your work, and how much a run may take. Times are
     in minutes, with decimals for less: 0.5 is 30 seconds. Polls use a change from their next round, runs from
     their start.</p>
   <form method="post" action="/limits"{confirm("Save timing and limits?", "Polls use them from their next round, and runs from their start.", "Save", danger=False)}>{hidden}
@@ -103,12 +102,11 @@ def settings_panel(user: User, hidden: str) -> str:
     {pause_form}
   </div>
   <div class="row">
-    <div><h3>Delete account</h3>
-      <p class="muted">Stops your queued and running runs (nothing more is pushed or written to Jira), and
-        removes your accounts, tokens, settings and run history from ShadowDev. Projects you own pass to
-        their longest-standing member. To revoke access completely, also remove it at Atlassian
-        (Connected apps), GitHub (your tokens) and Claude.</p></div>
-    <form method="post" action="/delete-account" data-reload{confirm("Delete your ShadowDev account?", "Your queued and running runs are stopped, and your accounts, tokens, settings and run history are removed. This can't be undone.", "Delete account")}>{hidden}
-      <button class="danger">Delete my ShadowDev account</button></form>
+    <div><h3>Delete everything</h3>
+      <p class="muted">Stops the queued and running runs (nothing more is pushed or written to Jira), and
+        removes your projects, accounts, tokens and run history from ShadowDev. The Server tab's settings stay. To
+        revoke access completely, also delete the tokens where you made them.</p></div>
+    <form method="post" action="/delete-account" data-reload{confirm("Delete everything?", "Queued and running runs are stopped, and your projects, accounts, tokens and run history are removed. This can't be undone.", "Delete everything")}>{hidden}
+      <button class="danger">Delete everything</button></form>
   </div>
 </section>"""

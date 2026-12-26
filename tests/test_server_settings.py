@@ -11,25 +11,26 @@ import time
 import unittest
 from unittest import mock
 
-from shadowdev.app import build_app
+from shadowdev.app import build_app, use_hosts
 from shadowdev.clients import mail
 from shadowdev.clients.github import expiry as github_expiry
-from shadowdev.config import Config
+from shadowdev.config import Config, check_tools
 from shadowdev.models.activity import ACTIVITY_PAGE, ActivityFilter
 from shadowdev.models.limits import Limits
 from shadowdev.models.settings import Settings
 from shadowdev.models.user import GitHubAccount
+from shadowdev.repositories.server_settings import ServerSettingsRepository
 from shadowdev.server import Server, make_handler
 from shadowdev.services.run_queue import RunQueue
 from shadowdev.services.webhook import matching_issue
-from tests.helpers import HOME, OFFICE, add_developer, add_project, join
+from tests.helpers import HOME, OFFICE, add_developer, add_project, join, make_cfg
 from tests.server_base import ME, ME_HOME, Env, WebTest, payload
 
 
 class LimitsTest(Env):
     def test_a_developer_can_have_at_most_ten_runs_queued(self):
         me = self.developer()
-        pool = RunQueue(self.cfg, self.users, self.projects, self.runs, mock.Mock())  # not started: all stay queued
+        pool = RunQueue(self.cfg, self.users, self.projects, self.runs)  # not started: all stay queued
         for n in range(1, 11):
             self.assertIsNone(pool.submit(self.market, [f"MAR-{n}"], me))
         self.assertEqual(pool.submit(self.market, ["MAR-11"], me), "you already have 10 runs of marketplace queued or running")
@@ -42,7 +43,7 @@ class LimitsTest(Env):
     def test_assignments_that_start_by_themselves_wait_in_the_queue_however_many(self):
         # Refused, one would never run: no poll or webhook brings it again.
         me = self.developer()
-        pool = RunQueue(self.cfg, self.users, self.projects, self.runs, mock.Mock())  # not started: all stay queued
+        pool = RunQueue(self.cfg, self.users, self.projects, self.runs)  # not started: all stay queued
         for n in range(1, 16):
             self.assertIsNone(pool.submit(self.market, [f"MAR-{n}"], me, automatic=True))
         self.assertEqual({r["status"] for r in self.runs.recent(me)}, {"queued"})
@@ -51,14 +52,14 @@ class LimitsTest(Env):
         self.assertIn("you already have 10 runs", pool.submit(self.market, ["MAR-26"], me))
         self.assertIsNone(pool.submit(self.market, ["MAR-26"], me, automatic=True))
         # All of them are queued again after a restart.
-        again = RunQueue(self.cfg, self.users, self.projects, self.runs, mock.Mock(), workers=0)
+        again = RunQueue(self.cfg, self.users, self.projects, self.runs, workers=0)
         again.start()
         self.assertEqual(again.load(), (0, 26))
         self.assertEqual({r["status"] for r in self.runs.recent(me)}, {"queued"})
 
     def test_an_issue_whose_run_could_not_be_recorded_can_be_queued_again(self):
         me = self.developer()
-        pool = RunQueue(self.cfg, self.users, self.projects, self.runs, mock.Mock())  # not started: all stay queued
+        pool = RunQueue(self.cfg, self.users, self.projects, self.runs)  # not started: all stay queued
         with mock.patch.object(self.runs, "add", side_effect=sqlite3.OperationalError("database is locked")):
             with self.assertRaises(sqlite3.OperationalError):
                 pool.submit(self.market, ["MAR-1"], me)
@@ -70,7 +71,7 @@ class LimitsTest(Env):
         pool = mock.Mock(submit=lambda project, keys, uid, **kw: queued.append((project.name, keys[0])))
 
         def serve():
-            server = Server(("127.0.0.1", 0), make_handler(build_app(self.cfg, mock.Mock(), pool)))
+            server = Server(("127.0.0.1", 0), make_handler(build_app(self.cfg, pool)))
             threading.Thread(target=server.serve_forever, daemon=True).start()
             self.addCleanup(server.server_close)
             self.addCleanup(server.shutdown)
@@ -106,50 +107,35 @@ class LimitsTest(Env):
 
     def test_without_a_shared_secret_only_project_webhooks_work(self):
         cfg = Config(**{**self.cfg.__dict__, "webhook_secret": None})
-        status, _ = build_app(cfg, mock.Mock(), mock.Mock()).webhooks.handle(b"{}", "sha256=x")
+        status, _ = build_app(cfg, mock.Mock()).webhooks.handle(b"{}", "sha256=x")
         self.assertEqual(status, 401)
 
     @mock.patch("shadowdev.config.shutil.which", return_value="/usr/bin/tool")  # as if installed: CI has no claude
-    def test_config(self, which):
-        env = {"JIRA_SITES": "https://office.atlassian.net, https://home.atlassian.net/", "ATLASSIAN_CLIENT_ID": "a",
-               "ATLASSIAN_CLIENT_SECRET": "b", "SHADOWDEV_SECRET_KEY": "d"}
-        cfg = Config.from_env(env)
-        self.assertEqual((cfg.jira_sites, cfg.webhook_secret), ((OFFICE.url, HOME.url), None))
+    def test_the_tools_it_needs(self, which):
         which.side_effect = lambda tool: None if tool == "claude" else "/usr/bin/" + tool
         with self.assertLogs("shadowdev", "WARNING") as logs:  # accounts of other AIs work without it
-            Config.from_env(env)
+            check_tools()
         self.assertIn("Claude Code", logs.output[0])
         which.side_effect = lambda tool: None if tool == "bwrap" else "/usr/bin/" + tool
         with self.assertRaisesRegex(SystemExit, "bwrap is not installed"):
-            Config.from_env(env)
-        which.side_effect = None
-        self.assertTrue(cfg.allows_site(HOME.url + "/"))
-        self.assertFalse(cfg.allows_site("https://other.atlassian.net"))
-        legacy = {**env, "JIRA_SITES": "", "JIRA_BASE_URL": "https://acme.atlassian.net"}
-        self.assertEqual(Config.from_env(legacy).jira_sites, ("https://acme.atlassian.net",))
-        self.assertTrue(Config.from_env({**env, "JIRA_SITES": "*"}).allows_site("https://anything.atlassian.net"))
-        with self.assertRaisesRegex(SystemExit, "must look like"):
-            Config.from_env({**env, "JIRA_SITES": "http://insecure.example"})
+            check_tools()
+
+    def test_config(self):
+        made = lambda **values: Config.from_settings(values, secret_key="k")
+        cfg = made()
+        self.assertEqual((cfg.public_url, cfg.local_url), ("http://localhost:8080", "http://localhost:8080"))
+        self.assertEqual((cfg.webhook_secret, cfg.smtp, cfg.host), (None, None, "127.0.0.1"))
         with self.assertRaisesRegex(SystemExit, "must be https"):
-            Config.from_env({**env, "PUBLIC_URL": "http://shadowdev.internal:8080"})
-        self.assertEqual(Config.from_env({**env, "PUBLIC_URL": "http://localhost:8080"}).public_url, "http://localhost:8080")
-        self.assertEqual(Config.from_env({**env, "PUBLIC_URL": "https://shadowdev.example.com"}).public_url, "https://shadowdev.example.com")
-        self.assertIsNone(cfg.smtp)  # email is optional
-        smtp = Config.from_env({**env, "SMTP_HOST": "smtp.example.com", "SMTP_FROM": "dev@example.com",
-                                "SMTP_USERNAME": "dev", "SMTP_PASSWORD": "pw"}).smtp
+            made(PUBLIC_URL="http://shadowdev.internal:8080")
+        tunnel = made(PUBLIC_URL="https://shadowdev.example.com", PORT="9000")
+        self.assertEqual((tunnel.public_url, tunnel.local_url), ("https://shadowdev.example.com", "http://localhost:9000"))
+        smtp = made(SMTP_HOST="smtp.example.com", SMTP_FROM="dev@example.com", SMTP_USERNAME="dev", SMTP_PASSWORD="pw").smtp
         self.assertEqual((smtp.host, smtp.port, smtp.sender, smtp.username), ("smtp.example.com", 587, "dev@example.com", "dev"))
         self.assertNotIn("pw", repr(smtp))
-        with self.assertRaisesRegex(SystemExit, "SMTP_FROM"):
-            Config.from_env({**env, "SMTP_HOST": "smtp.example.com"})
-        with self.assertRaisesRegex(SystemExit, "SMTP_PASSWORD"):
-            Config.from_env({**env, "SMTP_HOST": "smtp.example.com", "SMTP_FROM": "a@b", "SMTP_USERNAME": "dev"})
-        with self.assertRaisesRegex(SystemExit, "SMTP_PORT"):
-            Config.from_env({**env, "SMTP_HOST": "smtp.example.com", "SMTP_FROM": "a@b", "SMTP_PORT": "x"})
-        self.assertEqual(cfg.admin_emails, ())  # no admins: no Metrics tab
-        self.assertEqual(Config.from_env({**env, "ADMIN_EMAILS": " Ann@Example.com, bo@example.com ,"}).admin_emails,
-                         ("ann@example.com", "bo@example.com"))
-        with self.assertRaisesRegex(SystemExit, "ADMIN_EMAILS"):
-            Config.from_env({**env, "ADMIN_EMAILS": "ann@example.com bo"})
+        for values, wrong in (({}, "SMTP_FROM"), ({"SMTP_FROM": "a@b", "SMTP_USERNAME": "dev"}, "SMTP_PASSWORD"),
+                              ({"SMTP_FROM": "a@b", "SMTP_PORT": "x"}, "SMTP_PORT")):
+            with self.assertRaisesRegex(SystemExit, wrong):
+                made(SMTP_HOST="smtp.example.com", **values)
 
     def test_email_is_encrypted_except_to_a_relay_on_this_machine(self):
         for host, port, tls, ssl_ in (("smtp.example.com", 587, True, False), ("localhost", 25, False, False),
@@ -208,7 +194,8 @@ class SettingsWebTest(WebTest):
         self.request("POST", "/delete-account", {"csrf": self.csrf()})
         self.pool.stop_runs.assert_called_once_with(uid)
         self.assertIsNone(self.users.get(uid))
-        self.assertIn("Sign in with Jira", self.request("GET", "/")[2])
+        self.assertIn("make open", self.request("GET", "/")[2])
+        self.assertEqual(self.app.project_service.visible(self.users.get(self.users.owner())), [])
 
     def test_timing_and_limits_are_the_developers_own(self):
         self.sign_in()
@@ -271,10 +258,11 @@ class SettingsWebTest(WebTest):
         self.github.user_and_expiry.side_effect = lambda: (self.github.user(), time.time() + 3 * 86400 + 60)
         self.request("POST", "/github", {"csrf": self.csrf(), "github_token": "ghp_x"})
         page = self.request("GET", "/")[2]
-        self.assertIn("Jira access of Majid was lost (expired or revoked): connect that account again under Accounts.", page)
+        self.assertIn("Jira access of Majid was lost: save a new API token of that account under Accounts.", page)
         self.assertIn("The GitHub token expires in 3 days (majid): save a new token under Accounts.", page)
-        self.assertIn('<span class="tag warn">access lost: connect it again</span>', page)
-        self.oauth_round_trip(self.connect())  # connecting it again mends it
+        self.assertIn('<span class="tag warn">connect it again, with an API token</span>', page)
+        self.request("POST", "/jira", {"csrf": self.csrf(), "tracker": "jira", "tracker_site": OFFICE.url,
+                                       "tracker_email": "majid@example.com", "tracker_token": "new"})  # mends it
         self.assertFalse(self.me().jira_accounts[0].lost)
 
     def test_what_is_done_to_the_account_is_listed_without_secrets(self):
@@ -337,3 +325,62 @@ class SettingsWebTest(WebTest):
         # A page past the last, or not a number, gives the last or the first.
         self.assertIn("Page 2 of 2", self.request("GET", "/?tab=activity&activity_page=99")[2])
         self.assertIn("Page 1 of 2", self.request("GET", "/?tab=activity&activity_page=x")[2])
+
+
+class ServerTabTest(WebTest):
+    """The server's own settings, changed on the page while it runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.sign_in()
+        self.addCleanup(use_hosts, make_cfg(self.tmp))
+
+    def save(self, **form):
+        status, location, page = self.request("POST", "/server", {"csrf": self.csrf(), **form})
+        return location if status == 303 else html.unescape(page)
+
+    def test_saved_settings_are_used_at_once_and_after_a_restart(self):
+        self.assertEqual(self.save(SMTP_HOST="smtp.acme.com", SMTP_FROM="me@acme.com", SMTP_USERNAME="me", SMTP_PASSWORD="hunter2",
+                                   GIT_HOSTS="gitlab.acme.com=gitlab", CHAT_HOSTS="chat.acme.com", METRICS_TOKEN="m" * 40), "/?ok=server")
+        self.assertEqual((self.cfg.smtp.host, self.cfg.smtp.password), ("smtp.acme.com", "hunter2"))
+        page = self.request("GET", "/?tab=accounts")[2]
+        self.assertIn("gitlab.acme.com", page)
+        self.assertIn("chat.acme.com", page)
+        self.assertEqual(self.request("GET", "/metrics", headers={"Authorization": "Bearer " + "m" * 40})[0], 200)
+        stored = ServerSettingsRepository(self.users.db)
+        self.assertEqual(Config.from_settings(stored.all(), secret_key="k").smtp.password, "hunter2")
+        for secret in (b"hunter2", b"m" * 40):  # encrypted, and never shown
+            self.assertNotIn(secret, b"".join(p.read_bytes() for p in self.cfg.data_dir.glob("shadowdev.db*")))
+        page = self.request("GET", "/?tab=server")[2]
+        self.assertIn('value="smtp.acme.com"', page)
+        self.assertNotIn("hunter2", page)
+        # An empty password keeps the saved one; removing it is said.
+        kept = dict(SMTP_HOST="smtp.acme.com", SMTP_FROM="me@acme.com")
+        self.save(**kept)
+        self.assertEqual(self.cfg.smtp.password, "hunter2")
+        self.save(**kept, **{"clear:SMTP_PASSWORD": "on"})
+        self.assertEqual((self.cfg.smtp.password, "SMTP_PASSWORD" in stored.all()), ("", False))
+
+    def test_what_cannot_be_used_saves_nothing(self):
+        for form, wrong in (({"SMTP_HOST": "x"}, "SMTP_FROM is missing"), ({"PUBLIC_URL": "http://10.0.0.5"}, "must be https"),
+                            ({"PORT": "80"}, "1024 or higher"), ({"METRICS_TOKEN": "short"}, "at least 32"),
+                            ({"GIT_HOSTS": "x" * 2001}, "too long"),
+                            ({"CHAT_HOSTS": "slack.com"}, "your own Mattermost")):
+            with self.subTest(form):
+                self.assertIn(wrong, self.save(**form, SMTP_PORT="2525"))
+        self.assertEqual(ServerSettingsRepository(self.users.db).all(), {})
+
+    def test_the_address_it_listens_on_changes_at_the_next_start(self):
+        self.save(PORT="9000", HOST="0.0.0.0")  # noqa: S104 (only saved)
+        self.assertEqual((self.cfg.port, self.cfg.host, self.cfg.local_url), (8080, "127.0.0.1", "http://localhost:8080"))
+        self.assertEqual(ServerSettingsRepository(self.users.db).all()["PORT"], "9000")
+
+    def test_a_host_in_use_stays(self):
+        self.save(GIT_HOSTS="gitlab.acme.com=gitlab")
+        self.users.save_github(self.me().id, "lab", "tok", "majid", "Majid", "m@x", host="gitlab.acme.com")
+        self.assertIn("an account is on gitlab.acme.com", self.save())
+        self.assertIn("gitlab.acme.com", self.cfg.git_hosts)
+
+    def test_it_needs_the_pages_form(self):
+        self.request("POST", "/server", {"csrf": "forged", "SMTP_HOST": "x", "SMTP_FROM": "y@z"})
+        self.assertIsNone(self.cfg.smtp)

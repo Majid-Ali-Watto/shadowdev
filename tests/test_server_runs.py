@@ -307,7 +307,7 @@ class ClaudeLimitTest(QueueEnv):
         self.wait_for(lambda: self.runs.recent(me)[0]["status"] == "done")
         self.assertEqual(labels, ["personal"])
         user = self.users.get(me)
-        usage = accounts.AccountService(self.cfg, self.users, mock.Mock(), mock.Mock()).claude_usage(user)
+        usage = accounts.AccountService(self.cfg, self.users, mock.Mock()).claude_usage(user)
         page = home_page(self.cfg, user, [self.market], {}, self.runs.search(me, RunFilter()), "csrf", "nonce",
                          claude_usage=usage)
         self.assertIn(f"Active AI account: <b>personal</b>. {ME} is at its limit: 98% of the 5-hour Claude limit is used",
@@ -485,7 +485,7 @@ class SequenceTest(QueueEnv):
             return "done", "pushed; its PRs wait"
 
         held = HeldRepository(self.runs.db)
-        pool = RunQueue(self.cfg, self.users, self.projects, self.runs, mock.Mock(), held=held)
+        pool = RunQueue(self.cfg, self.users, self.projects, self.runs, held=held)
         for p in (mock.patch.object(run_queue, "process_issues", fake_process), mock.patch.object(run_queue, "jira_client")):
             p.start()
             self.addCleanup(p.stop)
@@ -1215,5 +1215,5 @@ class RunsWebTest(WebTest):
             self.sign_in()
             resp = self.stream()
             self.assertEqual(resp.readline(), b"retry: 5000\n")
-            self.request("POST", "/logout", {"csrf": self.csrf()})
+            self.sessions.end(self.cookies["shadowdev_session"])
             self.assertEqual(resp.read(), b"\n")

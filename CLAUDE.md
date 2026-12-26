@@ -1,20 +1,26 @@
 # ShadowDev
 
-A team server that works on Jira bugs and tasks as the developer they are assigned to: Claude Code
+An app one person runs on their own computer: it works on the Jira bugs and tasks assigned to them. Claude Code
 analyses the issue, changes the project's repos, their tests run in a sandbox, and a PR is opened
-with the developer's own GitHub token. A developer has any number of Jira, code host and AI
-accounts (e.g. office and personal); projects are rows in the database, each on one Jira site,
-and each subscription (developer in a project) says which accounts it runs with. README.md
+with their own GitHub token. They have any number of Jira, code host, AI and chat accounts (e.g. office and personal);
+projects are rows in the database, each on one Jira site, and each project's subscription says which accounts it runs with
+(projects can share accounts). README.md
 links to the docs: FEATURES.md (the short version, also the page's Features tab, `views/features.py`:
 keep them alike), docs/USER-GUIDE.md, docs/ADMIN.md, docs/SAFETY.md (the safety model) and
 docs/ARCHITECTURE.md (the layers).
 INSTALL.md is the first-run guide for each system (Linux directly; Docker on macOS, Windows, Linux):
-a change to setup, `.env`, the Makefile or the Docker files updates it too. This file covers what to
+a change to setup, the Makefile or the Docker files updates it too. This file covers what to
 know before editing.
+
+There is no login and no `.env`. `shadowdev open` (the tray, `make open`) makes a one-time link that signs a browser in. The first
+start makes the key (`startup.py`, `data/secret.key`), and an older version's `.env` is imported once and left as it is. The
+server's own settings are on the Server tab (`models/server.py`), stored encrypted. One `users` row is the **owner**
+(`users.owner()`), who the page is for; other rows are only in databases from when this served a team (branch `team-server`), and
+`services/people.py` asks what to do with them. "Developer" in code and docs is a `users` row.
 
 ## Commands
 
-The Makefile has short names for these (`make` lists them): `make up`/`upd`/`down`, `dev`, `test`, `lint`,
+The Makefile has short names for these (`make` lists them): `make up`/`upd`/`down`, `open`, `dev`, `test`, `lint`,
 `check`, `dry`, `backup`, `rotate`, `service`/`docker-service` (start by itself: deploy/service.sh), `desktop` (app menu and tray icon),
 `deb` (the desktop package, deploy/deb/build.sh, into `dist/`).
 
@@ -22,8 +28,9 @@ The Makefile has short names for these (`make` lists them): `make up`/`upd`/`dow
 .venv/bin/python -m unittest            # all tests (~1.5 min); needs git, bwrap, prlimit on PATH
 .venv/bin/python -m unittest tests.test_server_runs.RunsWebTest.test_stop_button   # one test
 uv run ruff check                       # lint (config in pyproject.toml); `--fix` sorts imports and the like
-.venv/bin/python -m shadowdev           # the server (needs .env, bwrap, claude)
-.venv/bin/python -m shadowdev --reload  # the same, restarted whenever shadowdev/ or .env changes (development)
+.venv/bin/python -m shadowdev           # the server (needs bwrap, claude)
+.venv/bin/python -m shadowdev open      # its page, signed in
+.venv/bin/python -m shadowdev --reload  # the same, restarted whenever shadowdev/ changes (development)
 .venv/bin/python -m shadowdev dry-run --summary "..."   # real pipeline, nothing sent to Jira/GitHub
 make docker-up / docker-test           # the same server in Docker (macOS, Windows): Dockerfile, docker-compose.yml
 make desktop                            # Linux desktop: app menu entry and tray icon (deploy/desktop/shadowdev-tray.py)
@@ -31,13 +38,13 @@ make desktop                            # Linux desktop: app menu entry and tray
 
 The tray (`deploy/desktop/shadowdev-tray.py`) runs with the system's `/usr/bin/python3` for its GObject and
 libdbusmenu bindings (a StatusNotifierItem over D-Bus), never `.venv`; the server never imports it. It controls the server only through `make upd`/
-`make down` or `systemctl`, and learns addresses from `python -m shadowdev addresses`, never from `.env`. After
+`make down` or `systemctl`, and learns addresses from `python -m shadowdev addresses` and the page's link from `open --print`. After
 changing it, run `make desktop`: it re-installs the entries and icons and restarts a running icon with the new code.
 
 The `.deb` (`make deb`; `.github/workflows/release.yml` attaches it to each release) installs the code in `/usr/lib/shadowdev`
-without `pyproject.toml`: that is how `config.places` and the tray tell an installed copy from a checkout. Installed, `.env`
-is `~/.config/shadowdev/.env` (`config.ENV_FILE`, written by `shadowdev init`) and data/ and worktrees/ are in
-`~/.local/share/shadowdev/` (`config.STATE_DIR`): code uses those names, never `PROJECT_ROOT / ".env"` or `/ "data"`. The
+without `pyproject.toml`: that is how `config.places` and the tray tell an installed copy from a checkout. Installed, data/ and
+worktrees/ are in `~/.local/share/shadowdev/` (`config.STATE_DIR`), and the old `.env` to import is `config.ENV_FILE`: code uses
+those names, never `PROJECT_ROOT / "data"`. The
 tray controls the installed server through the user unit `deploy/deb/shadowdev.service`. A new file the server reads at
 runtime goes into `build.sh` too.
 
@@ -46,9 +53,9 @@ The Docker image must keep the sandbox working (the compose `security_opt` and `
 (`.dockerignore`). A new tool the server runs goes into the Dockerfile too.
 
 Releases are annotated tags `vX.Y.Z` on `main` with a GitHub Release, cut when an update needs attention
-(a schema change, a new `.env` key, changed behaviour). The commit that is tagged sets `version` in
+(a schema change, changed behaviour). The commit that is tagged sets `version` in
 `pyproject.toml` to the same number. The release workflow builds the `.deb` from the tag, which must match that version. Release notes link files at the tag (`blob/vX.Y.Z/...`), not
-relatively, and when `database.VERSION` changed they say to `make backup` first: upgrades can't be undone.
+relatively, and when `database.VERSION` changed they say so: upgrades can't be undone (a backup is made first).
 
 ## Code hosts, AI providers, chats
 
@@ -59,23 +66,25 @@ relatively, and when `database.VERSION` changed they say to `make backup` first:
 - `jira` in names (`jira_client`, `JiraAccount`, `cloud_id`) means the issue tracker. Another's site (`models/tracker.py`, `TRACKERS`) has a
   cloud ID and account IDs with "/" in them, which Atlassian's never have (`tracker.is_jira`); clients come from `trackers.jira_client`
   and answer in Jira's shapes. An issue's address is `tracker.issue_url`, never `/browse/`; a search is a `tracker.Query`. Sprints,
-  fix versions, custom fields, status rules, webhooks and Atlassian's privacy reports are Jira's only. Signing in is OAuth only
-  (`clients/oauth.py`, `OAUTH_APPS`), for members of the listed organization.
+  fix versions, custom fields, status rules, webhooks and Atlassian's privacy reports are Jira's only. Accounts connect by token
+  (Jira: email and API token, `clients/atlassian.py`), sent only to the site's own host.
 - `slack` in names (`user.slack`, `slack_channel`) means the chat read and written as the developer: Slack, Mattermost (`CHAT_HOSTS`) or
-  Teams (`models/messenger.py`). Clients come from `messengers.messenger(account)` and answer in Slack's shapes; check
+  Teams (`models/messenger.py`). Clients come from `messengers.messenger(account)` and answer in Slack's shapes; there can be several,
+  one per project (`user.slack_in(project_id)`); check
   `account.is_on(channel)` before using a stored channel: it may be another chat's.
 - `claude` in names (`ClaudeAccount`, `ClaudeSession`) means the AI. Another provider's account (`provider`, `options`; `models/ai.py`) works
   through `automation/api_agent.py`, its tools through `automation/toolbox.py`: standalone Python run by whatever `python3` the sandbox has,
   so it imports nothing of ShadowDev's. Its token never enters a process's environment. `account.credential` is what refusals know it by.
 - Chat webhooks (`models/chat.py`, `clients/chat.py`) only send. The address is a secret: `Webhook` keeps it out of errors. They take Slack's
   markup, escaped like for Slack.
-- Developer addresses are never free: hosts are built in or the admin's (`GIT_HOSTS`, `TRACKERS`, `CHAT_HOSTS`, `AI_ENDPOINTS`), so nothing can be aimed at the network.
+- Addresses are never free in a form of an account: hosts are built in, `*.atlassian.net`, or on the Server tab (`GIT_HOSTS`, `CHAT_HOSTS`,
+  `AI_ENDPOINTS`; `app.use_hosts`), so nothing can be aimed at the network by accident.
 
 ## Layout and layering
 
 ```
 routes/ → services/ → repositories/ → SQLite
-                    → clients/ (Jira, GitHub, Atlassian OAuth)
+                    → clients/ (Jira, GitHub, ...)
                     → automation/ (pipeline: git, Claude, sandbox)
 models/ (dataclasses) and views/ (HTML) are used across layers.
 app.py builds everything (build_app); server.py dispatches to routes.ROUTES[(method, path)].
@@ -99,8 +108,8 @@ app.py builds everything (build_app); server.py dispatches to routes.ROUTES[(met
 - **services/** hold the rules. They take plain values (never a form or headers) and raise
   `services.errors.UserError` for anything the developer should see. Other exceptions are bugs.
 - **repositories/** hold all SQL. One `Database` (connections, schema, versions, Fernet), and
-  `UserRepository` (developers and their accounts; `users.subscriptions` is a `SubscriptionRepository`, the
-  projects they joined), `ProjectRepository`,
+  `UserRepository` (people and their accounts; `users.subscriptions` is a `SubscriptionRepository`, how
+  their projects run), `ServerSettingsRepository`, `ProjectRepository`,
   `SessionRepository`, `RunRepository` (runs, webhook events) on top of it. Open a new connection per
   call (`with closing(self.db.connect()) as conn, conn:`); the web threads and run workers share it.
 - **models/**: `User` holds its `JiraAccount`s (with `Site`s), `GitHubAccount`s, `ClaudeAccount`s
@@ -120,12 +129,12 @@ app.py builds everything (build_app); server.py dispatches to routes.ROUTES[(met
 - **views/static/**: the signed-in pages work as one app. `app.js` loads links between them and their
   forms with fetch and swaps `<main data-app>`; every other script registers with `ShadowDev.mount(fn)`,
   which runs on each swap, and returns a function that stops its timers, streams and `document`
-  listeners. A form that leaves the app (Atlassian, signing out) is marked `data-reload`. Every signed-in
+  listeners. A form that leaves the app (Teams, deleting everything) is marked `data-reload`. Every signed-in
   page includes all of `components.APP_SCRIPTS`. Recent runs hears of changes from `GET /runs/events`
   (server-sent events, `routes/settings.run_events`), and Overview (`views/overview.py`, its data from
   `services/overview.py`) loads `GET /overview` again whenever Recent runs refreshes (`shadowdev:runs`).
   Live logs asks `GET /logs/live` for what the developer's own working runs logged (`RunQueue.live`).
-  A form that deletes, stops, changes something or signs out asks first: `components.confirm`; a running run's step comes from `Timings.step`
+  A form that deletes, stops, or changes something asks first: `components.confirm`; a running run's step comes from `Timings.step`
   through `runlog`, and `models/run.PHASES` maps steps to its progress bar: a new step name needs a phase.
 
 Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" lists where each kind of change goes.
@@ -150,18 +159,18 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
     it is in a repo of the project whose Slack channel asked, and never the developer's own. A PR is
     approved unread only between the branches the developer chose (`Settings.approves_unreviewed`),
     after the same checks as a review.
-  - Secrets from `.env` live only in `Config`, never in `os.environ`, so child processes can't
+  - Secrets of the server's settings live only in `Config`, never in `os.environ`, so child processes can't
     inherit them. Child environments are allowlists (`sandbox.env`, `gitops._env`).
   - Git ignores hooks, fsmonitor and global config (`gitops.SAFE`). The GitHub token reaches git
     only through the credential helper's environment, never in a URL, argv or config.
   - Tokens are stored encrypted (`db.encrypt`), and sessions are stored only as hashes. Token fields of
     models are `field(repr=False)`, and log files are private (`logfiles.py`: `700`/`600`). A new
     encrypted column is added to `database.ENCRYPTED`, or `rotate` would leave it under the old key.
-  - Copies of the database (`Database.backup`, the v1 one) are deleted by `forget_copies` whenever a
+  - Copies of the database (`Database.backup`) are deleted by `forget_copies` whenever a
     developer or a Jira account is removed, and when the key is rotated.
   - A run's log, the activity list and the Slack command history (`repositories/command_log.py`: clipped text, the
-    latest 100 per developer, shown as escaped text on the Slack commands tab) are shown only to their own developer.
-    The metrics (`/metrics`, the admins' tab) hold counts of them only. Activity never holds a
+    latest 100 per developer, shown as escaped text on the Slack commands tab) are shown only on the page.
+    The metrics (`/metrics`, the Metrics tab) hold counts of them only. Activity never holds a
     secret or Jira account data; run logs are deleted when one of the developer's Jira accounts goes.
   - Routes anyone can call without signing in are rate limited (each `Route` in `routes.ROUTES` gives its `limit`; `routes.LIMITS` is derived from them).
   - **The MCP server** (`POST /mcp`, `routes/mcp.py`) is read only and per developer: its tools (`services/mcp.py`) read runs through
@@ -185,18 +194,18 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
     on (`Actor.spare_claudes`), and only the same developer's.
   - A developer can only act on issues assigned to them (to the Jira account of their
     subscription), re-checked against Jira before running.
-  - Only a project's owner edits it, and only while their GitHub account can push to all its repos;
-    projects are visible only to developers with a Jira account on the project's site.
+  - A project is saved only while its GitHub account can push to all its repos.
   - Setup/test commands must not change what is committed (`verify.check` compares
     `gitops.snapshot` before and after). A command writes only its own clone or worktree and its
     report folder (`sandbox.wrap_command`): never another clone, nor scratch, where ShadowDev writes.
   - A change is never pushed when it edits CI configuration (`verify.CI_CONFIG`: CI runs it with the
     repo's secrets) or what runs by itself on a developer's machine (`verify.AUTO_RUN`), or adds a credential (`verify.CODE_SECRET_RE`): `verify.unshippable`, checked in
     `workspace.heal`, which every flow that pushes goes through.
-  - Atlassian's personal data reporting (`services/privacy.py`) must keep erasing closed accounts:
-    any new place that stores Atlassian personal data must be cleared by `erase_closed_jira`.
-  - Only sites in `JIRA_SITES` and `TRACKERS` can sign in. Connecting another Jira account starts with a
-    CSRF-checked POST, and an Atlassian (or other tracker's) account belongs to one developer.
+  - The page answers only on this computer: a session counts only when the request's Host is `localhost` or `127.0.0.1`
+    (`Request.on_this_computer`), whatever the public address or a DNS name says. Only `/webhook`, `/mcp`, `/health` and `/metrics`
+    answer elsewhere. A link that opens it works once, for 5 minutes, and is stored as a hash; only the command line makes one.
+  - `data/secret.key` is `600`, never logged, shown, copied into a backup or into the Docker image.
+  - Several people in a database: nothing of anyone's is merged or deleted before the page's answer (`services/people.py`).
 - Every automation is a switch in `models.settings.Settings`, per subscription, checked where it acts
   (pipeline, review, services.reviews, webhook, poller) through `actor.settings`. A new automation
   gets a switch, a line in `views/projects.SWITCHES`, and a test with it off.
@@ -207,7 +216,7 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
 - Nothing project-specific in prompts or rules: a project's conventions come from its own files
   (`automation/guidance.py`), its commands, branches and statuses from the project's settings. How
   its Jira works (sprints, fix versions and which, bug and task issue types, root cause field) is
-  the project's (`Project`, set by its owner); a member's switch for one of those is shown and acts
+  the project's (`Project`, set in its editor); a switch for one of those is shown and acts
   only where the project has it (`views/projects.applies`). Defaults must fit any team.
 - Runs work at any time. Outside the developer's working hours in the project (`Settings.at_work`)
   only what other people see waits: a run's PRs and what follows them (`pipeline.open_prs`, held as a
@@ -221,7 +230,7 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
 - A run started by hand changes only the repos its developer chose (`process_issues(only=)`): the
   others are never tested or committed, whatever Claude edits there.
 - Schema changes bump `database.VERSION` and upgrade the previous version in `Database.__init__`,
-  in one transaction, like `migrations.upgrade_from_v1` (DDL included: it uses an explicit `BEGIN`).
+  in one transaction (`database._upgrade_schema`; DDL included: it uses an explicit `BEGIN`).
 - Log through `logging.getLogger("shadowdev")`. Every pipeline step is logged with the run's label. What
   is logged on a run's thread is also kept as its log (`automation/runlog.py`), so never log a secret.
 - Stopping the server is graceful (`RunQueue.drain`): a new background thread that starts work must
@@ -236,7 +245,7 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
 - Mocks patch names **where they are used**, so moving a function means updating the patch target:
   `services.accounts.{forge, Jira, Slack, messenger, tracker_client, check_token, check_api}`, `services.projects.{forge, jira_client, gitops}`,
   `services.runs.jira_client`, `services.run_queue.{process_issues, jira_client}`,
-  `services.privacy.{report_accounts, access_token}`, `services.account_checks.{forge, messenger}`, `services.poller.jira_client`, `services.releases.{jira_client, messenger}`,
+  `services.account_checks.{forge, messenger}`, `services.poller.jira_client`, `services.releases.{jira_client, messenger}`,
   `automation.pipeline.{ClaudeSession, messenger, send_mail}` (emails from releases too), `automation.review.{ClaudeSession, messenger}`,
   `services.reviews.{forge, messenger, address_review, fix_ci, fix_conflicts, review_pr}`, `services.notifications.messenger`,
   `services.outbox.{forge, jira_client, messenger}`, `services.slack_commands.{messenger, assistant, jira_client, forge}`, `clients.chat.request_json`.
@@ -255,14 +264,13 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
   non-code files (Markdown docs, Docker and deploy files, the Makefile: what CI's `paths-ignore` skips) runs
   no tests and no lint. A doc kept in step with code (`views/features.py` for FEATURES.md) is code.
 - CI (`.github/workflows/ci.yml`) has git, bwrap and prlimit but no `claude`: a test must not need it
-  installed (patch `shadowdev.config.shutil.which` around `Config.from_env`). CI skips pushes that change
+  installed (patch `shadowdev.config.shutil.which` around `config.check_tools`). CI skips pushes that change
   only docs, Docker, deploy files or the Makefile (its `paths-ignore`); a test that starts reading one of
   those takes it off that list.
 
 ## Don't touch
 
-- `.env` and `data/` hold real secrets: the token database and per-developer Claude config. Don't
+- `data/` (and an older version's `.env`) hold real secrets: the token database, its key and Claude's config. Don't
   read, print or commit them. `worktrees/` holds live run workspaces.
-- Projects live in the database. `projects/*.toml` (v1) is read only by
-  `migrations.upgrade_from_v1` when a v1 database is upgraded; this checkout's was imported and removed.
+- Projects live in the database.
 - `../market-place-fe` and `../market-place-services` are the repos ShadowDev works *on*, not part of it.

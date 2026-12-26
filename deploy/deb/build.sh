@@ -3,7 +3,7 @@
 # Needs dpkg-deb and the system's python3 with GdkPixbuf (python3-gi, gir1.2-gdkpixbuf-2.0) for the icons.
 #
 # What it installs (deploy/README.md, Desktop):
-#   /usr/lib/shadowdev/                         the code, .env.example and the tray
+#   /usr/lib/shadowdev/                         the code and the tray
 #   /usr/bin/shadowdev                          the command (python3 -m shadowdev)
 #   /usr/lib/systemd/user/shadowdev.service     the server, started by the tray
 #   /usr/share/applications, icons, /etc/xdg/autostart   the app menu entry, icons, the tray at login
@@ -22,7 +22,6 @@ lib="$root/usr/lib/shadowdev"
 mkdir -p "$lib/deploy/desktop" "$root/usr/bin" "$root/usr/lib/systemd/user" "$root/usr/share/doc/shadowdev" "$root/DEBIAN"
 # The package's code only: no tests, .env, data/ or worktrees/, and no pyproject.toml, which marks a checkout.
 tar -C . --exclude=__pycache__ -cf - shadowdev | tar -C "$lib" -xf -
-install -m 644 .env.example "$lib/.env.example"
 install -m 755 deploy/desktop/shadowdev-tray.py "$lib/deploy/desktop/shadowdev-tray.py"
 install -m 755 deploy/deb/shadowdev "$root/usr/bin/shadowdev"
 install -m 644 deploy/deb/shadowdev.service "$root/usr/lib/systemd/user/shadowdev.service"

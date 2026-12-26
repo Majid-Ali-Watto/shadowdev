@@ -58,8 +58,11 @@ class ProjectRepository:
         found = self._query("p.id = ?", (project_id,))
         return found[0] if found else None
 
+    def all(self) -> list[Project]:
+        return self._query("1", ())
+
     def on_sites(self, cloud_ids: list[str]) -> list[Project]:
-        """The projects a developer with Jira access to these sites can see and join."""
+        """The projects on these sites."""
         if not cloud_ids:
             return []
         return self._query(f"p.cloud_id IN ({','.join('?' * len(cloud_ids))})", tuple(cloud_ids))

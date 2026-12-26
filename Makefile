@@ -4,8 +4,8 @@ PY := .venv/bin/python
 PID := data/shadowdev.pid
 
 .DEFAULT_GOAL := help
-.PHONY: help install up start upd down stop dev test lint fix check dry key rotate backup logs service service-remove desktop desktop-remove deb \
-	docker-up docker-down docker-logs docker-test docker-shell docker-service docker-service-remove
+.PHONY: help install up start upd down stop dev test lint fix check dry open rotate backup logs service service-remove desktop desktop-remove deb \
+	docker-up docker-open docker-down docker-logs docker-test docker-shell docker-service docker-service-remove
 
 help:  ## list these commands
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -13,7 +13,7 @@ help:  ## list these commands
 install:  ## create .venv with the dependencies (and ruff)
 	uv sync --locked
 
-up:  ## start the server (needs .env, bwrap, claude)
+up:  ## start the server (needs bwrap, claude); then make open
 	$(PY) -m shadowdev
 
 start: up  ## the same as up
@@ -32,7 +32,7 @@ down:  ## stop the detached server: runs in progress finish first (up to 15 min)
 
 stop: down  ## the same as down
 
-dev:  ## start the server, restarted whenever shadowdev/ or .env changes
+dev:  ## start the server, restarted whenever shadowdev/ changes
 	$(PY) -m shadowdev --reload
 
 test:  ## run the tests; one of them: make test T=tests.test_server_runs.RunsWebTest.test_stop_button
@@ -50,10 +50,10 @@ dry:  ## run the pipeline on a made-up issue, nothing sent: make dry S="Login bu
 	@test -n "$(S)" || { echo 'usage: make dry S="the issue title"'; exit 2; }
 	$(PY) -m shadowdev dry-run --summary "$(S)"
 
-key:  ## print a new SHADOWDEV_SECRET_KEY for .env
-	@$(PY) -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+open:  ## open the page in the browser, signed in (the server must be running)
+	@$(PY) -m shadowdev open
 
-rotate:  ## re-encrypt stored tokens with a new key; first set SHADOWDEV_SECRET_KEY=new,old (see docs/ADMIN.md)
+rotate:  ## re-encrypt stored tokens with a new key; stop the server first
 	$(PY) -m shadowdev rotate-key
 
 backup:  ## copy the database to data/backups/ (kept 7 days), safe while the server runs
@@ -96,11 +96,17 @@ COMPOSE := HOST_UID=$$(id -u) HOST_GID=$$(id -g) docker compose
 SANDBOX_OPTS := --cap-drop ALL --security-opt no-new-privileges --security-opt seccomp=unconfined \
 	--security-opt apparmor=unconfined --security-opt systempaths=unconfined
 
-docker-up:  ## build and start ShadowDev in Docker, detached (needs .env; data/ is created)
-	@test -f .env || { echo "no .env: copy .env.example to .env and fill it in (INSTALL.md, step 2)"; exit 1; }
+docker-up:  ## build and start ShadowDev in Docker, detached; then make docker-open
 	@mkdir -p -m 700 data
-	$(COMPOSE) up -d --build
-	@echo "started: open the PUBLIC_URL of .env; make docker-logs follows the log"
+	$(COMPOSE) build
+	@# Once: the key and settings of an older ShadowDev's .env. The file itself is never in the container.
+	@if [ -f .env ] && [ ! -f data/secret.key ]; then \
+		$(COMPOSE) run --rm -v "$(CURDIR)/.env:/tmp/old.env:ro" shadowdev python -m shadowdev import-env /tmp/old.env; fi
+	$(COMPOSE) up -d
+	@echo "started: make docker-open gives the link that opens it; make docker-logs follows the log"
+
+docker-open:  ## a link that opens the page signed in, once (ctrl+click it)
+	@$(COMPOSE) exec -T shadowdev python -m shadowdev open --print
 
 docker-down:  ## stop it in Docker: runs in progress finish first (up to 15 min)
 	$(COMPOSE) stop
@@ -119,5 +125,5 @@ docker-service:  ## macOS, Windows (WSL2), Linux: start it in Docker, and again 
 docker-service-remove:  ## undo docker-service, and stop it (runs in progress finish first)
 	@bash deploy/service.sh remove docker
 
-docker-shell:  ## a shell in the running container (dry runs, backup, rotate: python -m shadowdev ...)
+docker-shell:  ## a shell in the running container (dry runs, backup: python -m shadowdev ...)
 	$(COMPOSE) exec shadowdev bash

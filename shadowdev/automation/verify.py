@@ -259,7 +259,7 @@ def check(c: Checkout, scratch: Path, cfg: Config) -> tuple[bool, str]:
     e.g. package.json, so a failure here is reported back too), then run its tests and
     compare against the base branch baseline.
 
-    The commands run the change's code and its dependencies, and are set by the project's owner,
+    The commands run the change's code and its dependencies, and are set in the project's settings,
     not the developer whose PR it becomes. So they must leave the code as they found it: anything
     they change would be committed under the developer's name. Raises if they changed it."""
     if not c.repo.test:

@@ -6,7 +6,6 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from shadowdev.app import build_app
 from tests.helpers import add_developer, add_project, join, make_cfg
@@ -17,7 +16,7 @@ PR = "acme/fe#7"
 
 class JobEndTest(unittest.TestCase):
     def setUp(self):
-        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock(), None)  # the queue is built, not started
+        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), None)  # the queue is built, not started
         self.queue = self.app.queue
         self.me = add_developer(self.app.users, ME)
         self.market = add_project(self.app.projects, self.me, "marketplace", ["MAR"])

@@ -65,7 +65,7 @@ def _request(method: str, url: str, headers: dict, body: dict | None, label: str
 def request_form(url: str, fields: dict[str, str], label: str = "", timeout: int = 30):
     """The JSON answer to a POST of form fields, as OAuth's token endpoints take them. The fields are secrets: they are
     in no error."""
-    request = urllib.request.Request(url, data=urlencode(fields).encode(), headers={  # noqa: S310 (built in or the admin's)
+    request = urllib.request.Request(url, data=urlencode(fields).encode(), headers={  # noqa: S310 (built in or from the Server tab)
         "Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"})
     data = _exchange(request, label, timeout=timeout, max_bytes=MAX_RESPONSE_BYTES)[2]
     return json.loads(data) if data else None

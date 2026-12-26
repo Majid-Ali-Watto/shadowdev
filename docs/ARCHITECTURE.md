@@ -9,21 +9,22 @@ For contributors: where code lives and where a change goes. Rules for editing ar
 ```
 ShadowDev/
 ├── shadowdev/
-│   ├── __main__.py        python -m shadowdev: the server (--reload: restarted on changes), dry-run, backup, rotate-key
-│   ├── reload.py          --reload: the server in a child process, restarted when ShadowDev's files or .env change
-│   ├── config.py          .env settings
+│   ├── __main__.py        python -m shadowdev: the server (--reload: restarted on changes), open, dry-run, backup, rotate-key, import-env
+│   ├── reload.py          --reload: the server in a child process, restarted when ShadowDev's files change
+│   ├── startup.py         the first start: makes the key (data/secret.key), or imports an older version's .env once
+│   ├── config.py          the server's settings as Config, checked (from the Server tab's stored values); where files are
 │   ├── app.py             wires repositories and services together
-│   ├── dryrun.py          python -m shadowdev dry-run: a made-up issue, no Jira or GitHub (picks the developer and project itself)
+│   ├── dryrun.py          python -m shadowdev dry-run: a made-up issue, no Jira or GitHub (picks the project itself)
 │   ├── server.py          HTTP server: dispatches each request to its route; stops gracefully on SIGTERM
 │   ├── logfiles.py        data/logs/: a private log file per day, kept 5 days
-│   ├── models/            plain dataclasses: User and its accounts and Limits, Subscription and its Settings, Actor, Project/Repo, Issue, Tokens, status rules (release.py), run search (run.py), the Overview (overview.py)
+│   ├── models/            plain dataclasses: User and its accounts and Limits, Subscription and its Settings, Actor, Project/Repo, Issue, Tokens, status rules (release.py), run search (run.py), the Overview (overview.py), the Server tab's settings (server.py)
 │   ├── repositories/      SQLite, one class per table group
 │   │   ├── database.py    schema, connections, token encryption, key rotation, backups
-│   │   ├── migrations.py  upgrading a v1 database (and its projects/*.toml) in one transaction
-│   │   ├── users.py       developers, their Jira/GitHub/Claude/Slack accounts (encrypted), activity
-│   │   ├── subscriptions.py  the projects a developer joined (users.subscriptions): their accounts, settings, leaving
+│   │   ├── server_settings.py  the server's own settings, encrypted
+│   │   ├── users.py       people (one is the owner), their Jira/GitHub/Claude/chat accounts (encrypted), activity
+│   │   ├── subscriptions.py  how each project runs (users.subscriptions): its accounts and settings
 │   │   ├── projects.py    projects: Jira site and keys, repos, workflow, webhook secret
-│   │   ├── sessions.py    web sessions (hashed)
+│   │   ├── sessions.py    web sessions and the links that open one (hashed)
 │   │   ├── runs.py        run history shown on the page (with each run's log and cost), accepted webhook events
 │   │   ├── command_log.py  the Slack commands of each developer and how each ended (Slack commands tab, metrics)
 │   │   ├── held.py        PRs, Slack replies and Jira/GitHub comments waiting for their developer's working hours
@@ -31,15 +32,16 @@ ShadowDev/
 │   │   ├── mcp_tokens.py  each developer's MCP token: a SHA-256 hash only, one per developer
 │   │   └── baselines.py   baseline test results kept across restarts (automation/verify.Baselines)
 │   ├── services/          business logic; raise UserError for problems shown to the developer
-│   │   ├── accounts.py    sign-in, connect/remove Jira, GitHub and Claude accounts, pause, delete
+│   │   ├── accounts.py    connect/remove issue tracker, code host, AI and chat accounts, pause, delete
+│   │   ├── server_settings.py  the Server tab: checks, saves and applies the server's settings while it runs
+│   │   ├── people.py      whose ShadowDev this is, for a database that served a team
 │   │   ├── account_checks.py  tokens that keep being refused (marked lost, told), GitHub expiry daily, refused runs
-│   │   ├── projects.py    add/edit/delete projects, join/leave them
+│   │   ├── projects.py    add/edit/delete projects, and the accounts each runs with
 │   │   ├── runs.py        run issues by hand, stop a run
 │   │   ├── run_queue.py   the pool of parallel runs: a Job per issue or group of issues, what ends each one
 │   │   ├── fair_queue.py  the waiting line of the runs: developers taking turns, each project's lanes
 │   │   ├── overview.py    what the Overview tab shows: runs needing the developer, numbers, PRs, Claude usage, held work
 │   │   ├── webhook.py     Jira webhook: signature, replay protection, matching the developer
-│   │   ├── privacy.py     Atlassian's personal data reporting: erase closed accounts, refresh changed ones
 │   │   ├── poller.py      Poll Jira (Settings): ask Jira for new assignments, each developer at their interval
 │   │   ├── releases.py    move complete tickets by the project's status rules, tell the developer in Slack what others miss
 │   │   ├── outbox.py      once a developer's working hours begin: open the PRs, post the replies and comments that waited
@@ -53,9 +55,9 @@ ShadowDev/
 │   ├── routes/            HTTP only: parse the request, call a service, respond
 │   │   ├── request.py     Request helpers, security headers, the signed-in form guard
 │   │   ├── ratelimit.py   requests per client and minute, on the routes open to anyone
-│   │   ├── auth.py        /login/jira, /jira/connect, OAuth callback, /logout
+│   │   ├── auth.py        /open (the link that signs a browser in), /people, connecting Teams
 │   │   ├── settings.py    the developer's page and its account actions
-│   │   ├── projects.py    the project editor, joining and leaving
+│   │   ├── projects.py    the project editor and each project's settings
 │   │   ├── mcp.py         POST /mcp: the read-only MCP server (Bearer token, JSON-RPC)
 │   │   └── webhook.py     /webhook, /health
 │   ├── views/             HTML: one module per page or tab
@@ -65,21 +67,22 @@ ShadowDev/
 │   │   ├── overview.py    Overview tab: the developer's dashboard (refreshed from GET /overview)
 │   │   ├── logs.py        Live logs tab: a terminal of the developer's working runs (static/logs.js, GET /logs/live)
 │   │   ├── runs.py        Run issues tab, and Recent runs tab (search, filters, pages)
-│   │   ├── projects.py    Projects tab: projects to join, webhook help
+│   │   ├── projects.py    Projects tab: each project's accounts and automation, webhook help
+│   │   ├── server.py      Server tab: the server's own settings
 │   │   ├── accounts.py    Accounts tab: Jira, code hosts, Claude, other AIs, Slack, other chats
-│   │   ├── settings.py    Settings tab: timing and limits, pause, delete account
+│   │   ├── settings.py    Settings tab: timing and limits, pause, delete everything
 │   │   ├── activity.py    Activity tab: sign-ins and changes to the account, search, filters and pages
 │   │   ├── commands.py    Slack commands tab: the developer's messages to themselves and how each ended
 │   │   ├── features.py    Features tab: what ShadowDev does (FEATURES.md, alike)
 │   │   ├── project_editor.py  add or edit a project (part of Projects, in the same frame)
-│   │   ├── auth.py        sign in, connecting another Jira account
+│   │   ├── auth.py        outside the app: open it from this computer, who are you, connecting Teams
 │   │   ├── assets/        logo.jpg (inlined as a data: URI by components.LOGO)
 │   │   └── static/        style.css and the scripts (inlined with the page's CSP nonce); app.js moves
 │   │                      between the signed-in pages and sends their forms without reloading
-│   ├── clients/           atlassian.py (Jira OAuth sign-in), jira.py, slack.py, rest.py,
+│   ├── clients/           atlassian.py (a Jira site and its API token), jira.py, slack.py, rest.py,
 │   │                      github.py, gitlab.py, bitbucket.py, bitbucket_dc.py, azure.py, gitea.py (code hosts,
 │   │                      answering alike; forges.py picks one by host)
-│   │                      oauth.py (sign-in at the other trackers and Teams), repo_issues.py (GitHub, GitLab, Gitea),
+│   │                      oauth.py (Teams' app at Microsoft), repo_issues.py (GitHub, GitLab, Gitea),
 │   │                      linear.py, azure_boards.py (issue trackers answering as jira.py; trackers.py picks one by site)
 │   │                      mattermost.py, teams.py (chats answering as slack.py; messengers.py picks one)
 │   │                      chat.py (Teams, Discord, Google Chat webhooks), ai.py (OpenAI-compatible APIs)
@@ -106,12 +109,12 @@ ShadowDev/
 ├── tests/
 ├── Makefile           short names for the commands: `make` lists them
 ├── Dockerfile             the server in a Linux container, for macOS, Windows and Linux
-├── docker-compose.yml     how that container runs: data/ and .env mounted, what the sandbox needs
+├── docker-compose.yml     how that container runs: data/ mounted, what the sandbox needs
 ├── README.md              what ShadowDev is, and where each doc is
 ├── FEATURES.md            the short version (also the page's Features tab)
 ├── INSTALL.md             the first run, step by step, on each system
 ├── docs/                  user guide, admin guide, safety model, architecture (this file)
-├── data/                  database, backups, logs and per-developer Claude config (created; never committed)
+├── data/                  database and its key, backups, logs and Claude's config (created; never committed)
 └── worktrees/             workspaces of running issues, deleted when each run ends
 ```
 
@@ -145,8 +148,8 @@ A request to the developer's page, e.g. `POST /run`:
 server.Handler → routes.ROUTES[("POST", "/run")]
   → request.form_action: same Origin, live session, CSRF token, loads the User
   → settings.action: calls RunService.request(user, keys, together, project_id)
-       → finds each key's project among the developer's → checks in Jira, as the Jira account they
-         joined it with, that it is assigned to them → RunQueue.submit → RunRepository.add
+       → finds each key's project among the developer's → checks in Jira, as the project's Jira
+         account, that it is assigned to them → RunQueue.submit → RunRepository.add
   → redirect to /?ok=queued, or on UserError the page again with the message (400)
 ```
 
@@ -164,15 +167,14 @@ the project and the developer afresh and calls `automation.pipeline.process_issu
 - **A new area of the site**: a new `routes/<area>.py` with its own `ROUTES`, merged in
   `routes/__init__.py`. Wrap signed-in POST routes in `form_action`.
 - **A column or table**: change `SCHEMA` in `repositories/database.py`, bump `VERSION`, and upgrade
-  databases of the previous version in `Database.__init__` (like `migrations.upgrade_from_v1`,
-  in one transaction). Encrypt anything secret with `db.encrypt`.
-- **A setting**: a field on `Config` in `config.py`, read in `Config.from_env`, and a line in
-  `.env.example`.
+  databases of the previous versions in `database._upgrade_schema` (in one transaction). Encrypt anything secret with `db.encrypt`.
+- **A setting of the server**: a line in `models/server.GROUPS` (the Server tab shows it), and a field on `Config`, read in
+  `Config.from_settings`.
 - **A code host**: a client in `clients/` with `GitHub`'s methods and answers, in `forges.CLIENTS`; its name, repo paths and
   page addresses in `models/forge.py`; who its tokens sign in to git as in `gitops.USERS`.
 - **An AI provider** with an OpenAI-compatible API: its name and address in `models/ai.py`.
 - **An issue tracker**: a client with `Jira`'s methods and answers (`clients/tracker.py` has what they share), in
-  `trackers.CLIENTS`; its name, site and issue addresses in `models/tracker.py`, its OAuth flow in `clients/oauth.FLOWS`. A search
+  `trackers.CLIENTS`; its name, site and issue addresses in `models/tracker.py`. A search
   is a `tracker.Query`: its JQL, and the same in parts.
 - **A chat that is read**: a client with `Slack`'s methods and answers, in `clients/messengers.py`; its channels' and members' IDs
   in `models/messenger.py`, told apart from every other chat's.
@@ -194,22 +196,21 @@ make test T=tests.test_server_runs.RunsWebTest.test_stop_button   # one test
   path, push permissions, repeat webhooks, untested repos, the default-branch fallback, and that
   commands can't see ShadowDev's secrets or change the code that is committed.
 - `tests/test_server_*.py` (auth, pages, projects, runs, settings, webhook; shared setup in
-  `tests/server_base.py`) drive the real HTTP server through Jira OAuth sign-in, connecting
-  personal and office accounts, adding, joining and editing projects, and cover the state check,
+  `tests/server_base.py`) drive the real HTTP server: opening the page with a link, connecting
+  personal and office accounts, adding and editing projects, the Server tab, and cover
   CSRF and Origin checks, webhook routing to projects, sites and developers, per-project webhook
   secrets, the run queue (parallel runs, turns, restarts, stopping, pausing, limits, graceful
   shutdown), run logs and costs, rate limits, /health, token warnings, recent activity, and config.
-- `tests/test_atlassian.py` covers the OAuth URLs and token exchange, and refreshing (once, with
-  rotation) and revoked grants.
+- `tests/test_atlassian.py` covers Jira's addresses and tokens, with and without scopes. `tests/test_places.py` covers the
+  first start, importing a `.env` and replacing the key.
 - `tests/test_store.py` covers the repositories: token encryption, several accounts per developer,
-  projects per site, ownership passing on, sessions, account deletion, the v1 upgrade, key
+  projects per site, sessions, account deletion, the schema upgrades, key
   rotation, backups, and erasing run logs with a Jira account.
 - `tests/test_rules.py` covers release branches, fix versions, urgency and issue types.
 - `tests/test_releases.py` covers the status rules: their checks (root cause on bugs only), moving
   complete tickets, the Slack message for incomplete ones, the schedule, and **Check now**.
 - `tests/test_rest.py` serves local HTTP: a redirect is never followed (so the token stays with its host), and a
-  body over the cap is refused. `tests/test_membership.py` covers leaving a project (ownership handed on, or refused
-  for the only member). `tests/test_run_queue.py` covers what ends a run's job and a job that never started.
+  body over the cap is refused. `tests/test_people.py` covers a team's database that becomes one person's. `tests/test_run_queue.py` covers what ends a run's job and a job that never started.
   `tests/test_review_requests.py` covers the Slack asks, and that a long message is matched in bounded time.
 - `tests/test_forges.py` covers repo addresses and the other code hosts' clients, `tests/test_trackers.py` the issue trackers beside
   Jira, `tests/test_messengers.py` Mattermost and Teams, `tests/test_chat.py` the chat webhooks, and

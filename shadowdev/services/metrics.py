@@ -1,6 +1,6 @@
 """The server's metrics: how many runs there are by status, what the kept ones cost and took, what the workers
-are doing, and when a run last changed. Monitoring reads them from GET /metrics (Prometheus text format), the
-admins on the Metrics tab. Counts only: nothing of what a run was about, and no developer, project or issue."""
+are doing, and when a run last changed. Monitoring reads them from GET /metrics (Prometheus text format), and
+the Metrics tab. Counts only: nothing of what a run was about, and no developer, project or issue."""
 import time
 
 from ..models.metrics import Metrics

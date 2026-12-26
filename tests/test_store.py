@@ -1,11 +1,10 @@
-import hashlib
-import json
 import os
 import sqlite3
 import tempfile
 import time
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -13,7 +12,6 @@ from cryptography.fernet import Fernet
 
 from shadowdev.automation import verify
 from shadowdev.models.run import PAGE_SIZE, RunFilter
-from shadowdev.models.tokens import Tokens
 from shadowdev.models.user import Subscription
 from shadowdev.repositories import baselines as baselines_repository
 from shadowdev.repositories import runs as runs_repository
@@ -34,7 +32,7 @@ class RepositoriesTest(unittest.TestCase):
         self.users, self.sessions, self.runs = UserRepository(db), SessionRepository(db), RunRepository(db)
         self.projects = ProjectRepository(db)
         self.me = self.users.save_jira_account(None, "acc-1", "Majid", "m@x", [OFFICE],
-                                               Tokens("jira-access-token", "jira-refresh-token", 123.0))
+                                               "m@x:jira-api-token")
 
     def test_upgrade_to_19_keeps_what_relied_on_the_old_defaults(self):
         add_developer(self.users, "acc-1", user_id=self.me)
@@ -93,16 +91,14 @@ class RepositoriesTest(unittest.TestCase):
         self.assertEqual((user.github_accounts[0].token, user.claude_accounts[0].token),
                          ("github-secret-token", "sk-ant-oat01-secret"))
         jira_id = user.jira_accounts[0].id
-        self.assertEqual(self.users.jira_tokens(jira_id), Tokens("jira-access-token", "jira-refresh-token", 123.0))
-        self.users.save_jira_tokens(jira_id, Tokens("a2", "r2", 456.0))
-        self.assertEqual(self.users.jira_tokens(jira_id), Tokens("a2", "r2", 456.0))
+        self.assertEqual(self.users.jira_access(jira_id, OFFICE.cloud_id), (OFFICE.url, "m@x:jira-api-token", False))
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
-        with self.assertRaisesRegex(RuntimeError, "SECRET_KEY changed"):
+        with self.assertRaisesRegex(RuntimeError, "secret.key changed"):
             UserRepository(Database(self.path, Fernet.generate_key().decode())).get(self.me)
 
     def test_one_developer_with_personal_and_office_accounts(self):
         # Office Jira (signed in), personal Jira connected to the same developer; one of each GitHub and Claude.
-        self.assertEqual(self.users.save_jira_account(self.me, "acc-home", "Majid (home)", "", [HOME], Tokens("a", "r", 0)),
+        self.assertEqual(self.users.save_jira_account(self.me, "acc-home", "Majid (home)", "", [HOME], "token"),
                          self.me)
         self.users.save_github(self.me, "office", "t1", "majid-office", "Majid", "m@office")
         self.users.save_github(self.me, "personal", "t2", "majid", "Majid", "m@home")
@@ -112,10 +108,10 @@ class RepositoriesTest(unittest.TestCase):
         self.assertEqual(set(user.sites), {OFFICE.cloud_id, HOME.cloud_id})
         self.assertEqual([g.label for g in user.github_accounts], ["office", "personal"])
         # Signing in with either Jira account is the same developer; another developer can't take one.
-        self.assertEqual(self.users.save_jira_account(None, "acc-home", "Majid", "", [HOME], Tokens("a", "r", 0)), self.me)
+        self.assertEqual(self.users.save_jira_account(None, "acc-home", "Majid", "", [HOME], "token"), self.me)
         other = add_developer(self.users, "acc-sara")
         with self.assertRaises(AccountInUse):
-            self.users.save_jira_account(other, "acc-home", "x", "", [HOME], Tokens("a", "r", 0))
+            self.users.save_jira_account(other, "acc-home", "x", "", [HOME], "token")
         # A token for a login (GitHub) or a label (Claude) already there replaces it, keeping the config dir.
         self.users.save_github(self.me, "office", "t3", "majid-office", "Majid", "m@office")
         self.users.save_claude(self.me, "office", "sk-ant-oat01-c", "ignored")
@@ -146,7 +142,7 @@ class RepositoriesTest(unittest.TestCase):
         self.assertIsNone(self.users.get(self.me).actor(home.id))
         self.assertIn(home.id, self.users.get(self.me).subscriptions)
         # Removing a Jira account removes what ran with it; losing a site removes its subscriptions too.
-        self.users.save_jira_account(None, "acc-1", "Majid", "m@x", [], Tokens("a", "r", 0))  # office no longer granted
+        self.users.save_jira_account(None, "acc-1", "Majid", "m@x", [], "token")  # office no longer granted
         self.assertNotIn(work.id, self.users.get(self.me).subscriptions)
         self.users.remove_jira_account(self.me, jira["acc-home"])
         self.assertEqual(self.users.get(self.me).subscriptions, {})
@@ -161,7 +157,7 @@ class RepositoriesTest(unittest.TestCase):
         with self.assertRaises(Taken) as taken:
             add_project(self.projects, self.me, "market", ["NEW"])
         self.assertEqual(taken.exception.what, "name")
-        self.users.save_jira_account(self.me, "acc-home", "Majid", "", [HOME], Tokens("a", "r", 0))
+        self.users.save_jira_account(self.me, "acc-home", "Majid", "", [HOME], "token")
         self.assertEqual(add_project(self.projects, self.me, "market", ["MAR"], site=HOME).site_url, HOME.url)
 
         sara, omar = add_developer(self.users, "acc-sara"), add_developer(self.users, "acc-omar")
@@ -260,121 +256,13 @@ class RepositoriesTest(unittest.TestCase):
         self.assertTrue(self.runs.first_time("e1", 1000, 0))
 
 
-V1_SCHEMA = """
-CREATE TABLE users (account_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, email TEXT NOT NULL DEFAULT '',
-    jira_cloud_id TEXT NOT NULL, jira_access_token BLOB NOT NULL, jira_refresh_token BLOB NOT NULL, jira_expires REAL NOT NULL,
-    github_login TEXT, github_token BLOB, git_name TEXT, git_email TEXT, claude_token BLOB,
-    mode TEXT NOT NULL DEFAULT 'bugs', paused INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE subscriptions (account_id TEXT NOT NULL REFERENCES users ON DELETE CASCADE, project TEXT NOT NULL,
-    base_branches TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (account_id, project));
-CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
-    csrf TEXT NOT NULL, expires REAL NOT NULL);
-CREATE TABLE runs (id INTEGER PRIMARY KEY, issue_key TEXT NOT NULL, account_id TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
-    project TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL DEFAULT '', updated REAL NOT NULL);
-"""
-
-PROJECT_FILE = '''jira_projects = ["MAR"]
-root_cause_field = "customfield_10201"
-start_statuses = ["To Do", "In Progress"]
-[[repos]]
-name = "fe"
-github = "acme/market-place-fe"
-description = "frontend"
-setup = "npm ci"
-test = "npm test"
-'''
-
-
-class MigrationTest(unittest.TestCase):
-    """A v1 database (one site, one account of each per developer, project files) is carried over."""
-
-    def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
-        self.path = self.dir / "data" / "shadowdev.db"
-        self.path.parent.mkdir()
-        self.key = Fernet.generate_key().decode()
-        enc = Fernet(self.key).encrypt
-        with sqlite3.connect(self.path) as db:
-            db.executescript(V1_SCHEMA)
-            db.execute("INSERT INTO users VALUES ('acc-majid', 'Majid', 'm@x', 'cloud-1', ?, ?, 99.0, 'majid', ?, "
-                       "'Majid Ali', 'm@users.noreply', ?, 'all', 0)",
-                       (enc(b"jira-a"), enc(b"jira-r"), enc(b"gh-tok"), enc(b"sk-ant-oat01-x")))
-            db.execute("INSERT INTO users VALUES ('acc-sara', 'Sara', '', 'cloud-1', ?, ?, 0, NULL, NULL, NULL, NULL, NULL, "
-                       "'bugs', 1)", (enc(b"a"), enc(b"r")))
-            db.execute("INSERT INTO subscriptions VALUES ('acc-sara', 'marketplace', '{}')")
-            db.execute("INSERT INTO subscriptions VALUES ('acc-majid', 'marketplace', ?)", (json.dumps({"fe": "develop"}),))
-            db.execute("INSERT INTO subscriptions VALUES ('acc-majid', 'gone', '{}')")
-            db.execute("INSERT INTO sessions VALUES ('h', 'acc-majid', 'c', 1e12)")
-            db.execute("INSERT INTO runs VALUES (7, 'MAR-1', 'acc-majid', 'marketplace', 'done', 'ok', 1.0)")
-        (self.dir / "projects").mkdir()
-        (self.dir / "projects" / "marketplace.toml").write_text(PROJECT_FILE)
-
-    def open(self) -> Database:
-        return Database(self.path, self.key, self.dir / "projects", "https://acme.atlassian.net")
-
-    def test_upgrade_keeps_developers_accounts_projects_and_history(self):
-        db = self.open()
-        users, projects, runs = UserRepository(db), ProjectRepository(db), RunRepository(db)
-        majid_id = users.owner_of("acc-majid")
-        majid = users.get(majid_id)
-        self.assertEqual((majid.display_name, majid.paused), ("Majid", False))
-        self.assertEqual(users.jira_tokens(majid.jira_accounts[0].id), Tokens("jira-a", "jira-r", 99.0))
-        self.assertEqual(majid.jira_accounts[0].sites[0].url, "https://acme.atlassian.net")
-        self.assertEqual((majid.github_accounts[0].login, majid.github_accounts[0].token, majid.github_accounts[0].git_name),
-                         ("majid", "gh-tok", "Majid Ali"))
-        # The Claude config dir v1 used for this developer, so its state is kept.
-        self.assertEqual(majid.claude_accounts[0].config_key, hashlib.sha256(b"acc-majid").hexdigest()[:16])
-
-        (market,) = projects.on_sites(["cloud-1"])
-        self.assertEqual((market.name, market.jira_projects, market.root_cause_field, market.start_statuses),
-                         ("marketplace", {"MAR"}, "customfield_10201", ("To Do", "In Progress")))
-        self.assertEqual((market.repos[0].github, market.repos[0].setup), ("acme/market-place-fe", "npm ci"))
-        sara_id = users.owner_of("acc-sara")
-        self.assertEqual(market.owner_id, sara_id)  # its first subscriber
-        self.assertTrue(projects.webhook_secret(market.id))
-
-        actor = majid.actor(market.id)
-        self.assertEqual((actor.mode, actor.base_branches, actor.github.login), ("all", {"fe": "develop"}, "majid"))
-        sara = users.get(sara_id)
-        self.assertTrue(sara.paused)
-        self.assertIsNone(sara.actor(market.id))  # had not connected GitHub/Claude
-        self.assertEqual(set(majid.subscriptions), {market.id})  # "gone" had no project file
-        (run,) = runs.recent(majid_id)
-        self.assertEqual((run["id"], run["issue_key"], run["project_id"], run["status"]), (7, "MAR-1", market.id, "done"))
-
-        backup = self.path.with_name("shadowdev.db.v1-backup")
-        self.assertTrue(backup.exists())
-        self.open()  # opening again changes nothing
-        self.assertEqual(len(UserRepository(self.open()).all()), 2)
-        self.assertTrue(backup.exists())
-
-        # The copy holds everyone's data as it was: it goes once it is a week old ...
-        os.utime(backup, (time.time() - 8 * 86400,) * 2)
-        self.open()
-        self.assertFalse(backup.exists())
-        # ... and at once when a developer (or one of their accounts) is removed.
-        backup.write_text("x")
-        UserRepository(self.open()).delete(sara_id)
-        self.assertFalse(backup.exists())
-
-    def test_a_bad_project_file_leaves_the_database_untouched(self):
-        (self.dir / "projects" / "broken.toml").write_text('jira_projects = ["../x"]\n')
-        with self.assertRaisesRegex(SystemExit, "jira_projects"):
-            self.open()
-        with sqlite3.connect(self.path) as db:
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM users").fetchone()[0], 2)
-            self.assertIn("jira_cloud_id", {r[1] for r in db.execute("PRAGMA table_info(users)")})
-
-    def test_refuses_a_database_from_the_api_token_version(self):
-        old = self.dir / "old.db"
+class OldDatabaseTest(unittest.TestCase):
+    def test_refuses_a_database_from_before_projects_were_in_it(self):
+        old = Path(tempfile.mkdtemp()) / "old.db"
         with sqlite3.connect(old) as db:
             db.execute("CREATE TABLE users (account_id TEXT PRIMARY KEY, jira_email TEXT, jira_token BLOB)")
         with self.assertRaisesRegex(SystemExit, "older ShadowDev"):
-            Database(old, self.key)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            Database(old, Fernet.generate_key().decode())
 
 
 class KeysAndCopiesTest(unittest.TestCase):
@@ -384,7 +272,7 @@ class KeysAndCopiesTest(unittest.TestCase):
 
     def developer(self, db):
         users = UserRepository(db)
-        uid = users.save_jira_account(None, "acc-1", "Majid", "m@x", [OFFICE], Tokens("jira-access", "jira-refresh", 1.0))
+        uid = users.save_jira_account(None, "acc-1", "Majid", "m@x", [OFFICE], "token")
         users.save_github(uid, "office", "github-token", "majid", "Majid", "m@x")
         users.save_slack(uid, "xoxp-slack", "U1", "acme")
         add_project(ProjectRepository(db), uid, "market", ["MAR"])
@@ -398,12 +286,11 @@ class KeysAndCopiesTest(unittest.TestCase):
             UserRepository(Database(self.path, new)).get(uid)
         both = Database(self.path, f"{new}, {self.old}")
         self.assertEqual(UserRepository(both).get(uid).github_accounts[0].token, "github-token")  # both keys read
-        self.assertEqual(both.rotate(), 5)  # the 2 Jira tokens, GitHub, Slack and the webhook secret
+        self.assertEqual(both.rotate(), 4)  # the Jira, GitHub and Slack tokens, and the webhook secret
         self.assertEqual(list(both.backups.iterdir()), [])  # copies under the old key are gone
         user = UserRepository(Database(self.path, new)).get(uid)  # the new key alone now
-        self.assertEqual((user.github_accounts[0].token, user.slack.token), ("github-token", "xoxp-slack"))
-        self.assertEqual(UserRepository(Database(self.path, new)).jira_tokens(user.jira_accounts[0].id).refresh_token,
-                         "jira-refresh")
+        self.assertEqual((user.github_accounts[0].token, user.slacks[0].token), ("github-token", "xoxp-slack"))
+        self.assertEqual(UserRepository(Database(self.path, new)).jira_access(user.jira_accounts[0].id, OFFICE.cloud_id)[1], "token")
         with self.assertRaisesRegex(SystemExit, "none of the keys"):
             Database(self.path, Fernet.generate_key().decode()).rotate()  # the key that wrote them was dropped too soon
 
@@ -448,16 +335,58 @@ class SchemaAndUnreadableTokensTest(unittest.TestCase):
         self.me = add_developer(self.users, "acc-1")
         self.sara = add_developer(self.users, "acc-sara")
 
-    def test_upgrade_to_30_keeps_the_accounts_as_slack_and_claude(self):
+    def test_upgrade_to_31_keeps_all_but_the_jira_sign_in(self):
+        market = add_project(ProjectRepository(self.users.db), self.me, "market", ["MAR"])
+        join(self.users, self.me, market, "acc-1")
         self.users.save_slack(self.me, "xoxp-1", "U1", "T1")
-        with closing(sqlite3.connect(self.path)) as conn, conn:  # as schema 29 left it
-            for table, column in (("slack_accounts", "host"), ("claude_accounts", "provider"), ("claude_accounts", "options"),
-                                  ("projects", "chat_webhook")):
+        SessionRepository(self.users.db).create(self.me)
+        with closing(sqlite3.connect(self.path)) as conn, conn:  # as schema 29 had these
+            for table, column in (("claude_accounts", "provider"), ("claude_accounts", "options"), ("projects", "chat_webhook")):
                 conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+            conn.execute("DROP TABLE links")
+            conn.execute("DROP TABLE server_settings")
+            conn.execute("ALTER TABLE users DROP COLUMN owner")
+            conn.execute("ALTER TABLE subscriptions DROP COLUMN slack_account_id")
+            for column in ("token", "scoped"):
+                conn.execute(f"ALTER TABLE jira_accounts DROP COLUMN {column}")
+            for column in ("access_token BLOB", "refresh_token BLOB", "expires REAL", "profile_at REAL", "reported_at REAL"):
+                conn.execute(f"ALTER TABLE jira_accounts ADD COLUMN {column}")
+            conn.execute("CREATE TABLE old_slack (user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE, token BLOB NOT NULL, "
+                         "slack_user_id TEXT NOT NULL, team TEXT NOT NULL, commands_seen TEXT, lost INTEGER NOT NULL DEFAULT 0)")
+            conn.execute("INSERT INTO old_slack SELECT user_id, token, slack_user_id, team, '17.5', lost FROM slack_accounts")
+            conn.execute("DROP TABLE slack_accounts")
+            conn.execute("ALTER TABLE old_slack RENAME TO slack_accounts")
             conn.execute("PRAGMA user_version = 29")
-        me = UserRepository(Database(self.path, self.key)).get(self.me)
-        self.assertEqual((me.slack.host, me.slack.token), ("slack.com", "xoxp-1"))
+        db = Database(self.path, self.key)
+        users = UserRepository(db)
+        self.assertEqual(len(list(db.backups.glob("*.db"))), 1)  # the copy from before
+        me = users.get(self.me)
+        self.assertEqual([(a.account_id, a.lost, a.sites[0].cloud_id) for a in me.jira_accounts], [("acc-1", True, OFFICE.cloud_id)])
+        self.assertEqual((me.slacks[0].host, me.slacks[0].token, users.commands_seen(me.slacks[0].id)), ("slack.com", "xoxp-1", "17.5"))
         self.assertTrue(all(a.is_claude for a in me.claude_accounts))
+        self.assertEqual(me.actor(market.id).slack, me.slacks[0])
+        self.assertTrue(users.owner_unknown())  # two people: the page asks
+        with closing(sqlite3.connect(self.path)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        # Connected again, with a token, everything runs as before.
+        users.save_jira_account(self.me, "acc-1", "Majid", "m@x", [OFFICE], "m@x:tok")
+        self.assertEqual(users.get(self.me).lost_account(market.id), "")
+
+    def test_several_chats_and_which_one_a_project_uses(self):
+        market = add_project(ProjectRepository(self.users.db), self.me, "market", ["MAR"])
+        join(self.users, self.me, market, "acc-1")
+        self.users.save_slack(self.me, "xoxp-1", "U1", "T1")
+        self.users.save_slack(self.me, "xoxp-2", "U2", "T2")
+        self.users.save_slack(self.me, "xoxp-3", "U1", "T1")  # the same member there: a new token
+        first, second = self.users.get(self.me).slacks
+        self.assertEqual((first.token, second.token), ("xoxp-3", "xoxp-2"))
+        self.assertEqual(self.users.get(self.me).slack_in(market.id), first)
+        sub = self.users.get(self.me).subscriptions[market.id]
+        self.users.subscriptions.subscribe(self.me, replace(sub, slack_account_id=second.id))
+        self.assertEqual(self.users.get(self.me).actor(market.id).slack, second)
+        self.users.remove_slack(self.me, second.id)
+        self.assertEqual(self.users.get(self.me).actor(market.id).slack, first)
 
     def test_a_failing_upgrade_leaves_the_database_at_its_old_version(self):
         from shadowdev.repositories import database
@@ -489,3 +418,7 @@ class SchemaAndUnreadableTokensTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):  # a page asking for that developer shows the failure
             self.users.get(self.sara)
         self.assertEqual(self.users.loadable(self.me).id, self.me)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,5 @@
 """Base classes for the server tests: the real HTTP server, a signed-in developer, and the run queue
 with the pipeline faked. The tests themselves are in tests/test_server_*.py."""
-import html
 import http.client
 import re
 import tempfile
@@ -9,10 +8,10 @@ import time
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlencode
 
 from shadowdev.app import build_app, database
-from shadowdev.models.tokens import Tokens
+from shadowdev.clients import atlassian
 from shadowdev.repositories.projects import ProjectRepository
 from shadowdev.repositories.runs import RunRepository
 from shadowdev.repositories.sessions import SessionRepository
@@ -22,7 +21,7 @@ from shadowdev.services import accounts, run_queue, runs
 from shadowdev.services import projects as project_service
 from shadowdev.services.account_checks import AccountGuard
 from shadowdev.services.run_queue import RunQueue
-from tests.helpers import HOME, OFFICE, add_developer, add_project, join, make_cfg
+from tests.helpers import HOME, OFFICE, TOKEN, add_developer, add_project, join, make_cfg
 
 ME = "acc-majid"
 ME_HOME = "acc-majid-home"  # the same person's personal Atlassian account
@@ -83,7 +82,7 @@ def fake_process_factory(record=None, block: threading.Event | None = None):
 
 class QueueEnv(Env):
     def pool(self, fake_process, workers=5, start=True):
-        pool = RunQueue(self.cfg, self.users, self.projects, self.runs, mock.Mock(), workers=workers)
+        pool = RunQueue(self.cfg, self.users, self.projects, self.runs, workers=workers)
         for p in (mock.patch.object(run_queue, "process_issues", fake_process), mock.patch.object(run_queue, "jira_client")):
             p.start()
             self.addCleanup(p.stop)
@@ -104,8 +103,8 @@ class QueueEnv(Env):
 
 
 class WebTest(Env):
-    """Drives the real HTTP server through Jira OAuth sign-in, accounts and projects. Atlassian,
-    Jira, GitHub and Claude are faked."""
+    """Drives the real HTTP server through its one-time link, accounts and projects. Jira, GitHub and
+    Claude are faked."""
 
     def setUp(self):
         super().setUp()
@@ -122,11 +121,8 @@ class WebTest(Env):
 
         self.sequences = []  # (seconds between, the issues in order) of each sequence queued
         self.pool = mock.Mock(submit=submit, submit_sequence=submit_sequence, log=self.runs.log)
-        self.oauth = mock.Mock(others={})
-        self.oauth.authorize_url.side_effect = lambda state: f"https://auth.atlassian.com/authorize?state={state}"
-        self.oauth.exchange.return_value = Tokens("access-1", "refresh-1", time.time() + 3600)
-        self.oauth.sites.return_value = [OFFICE]
-        self.app = build_app(self.cfg, self.oauth, self.pool)
+        self.pool.load.return_value = (0, 0)
+        self.app = build_app(self.cfg, self.pool)
         server = Server(("127.0.0.1", 0), make_handler(self.app))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -147,7 +143,8 @@ class WebTest(Env):
         self.github.repo.side_effect = lambda owner_repo: {"description": f"{owner_repo} on GitHub", "permissions": {"push": True}}
         patches = [mock.patch.object(accounts, "forge", return_value=self.github),
                    mock.patch.object(project_service, "forge", return_value=self.github),
-                   mock.patch.object(accounts, "Jira", return_value=self.jira),
+                   mock.patch.object(atlassian, "jira", return_value=self.jira),
+                   mock.patch.object(atlassian, "cloud_id", side_effect={s.url: s.cloud_id for s in (OFFICE, HOME)}.get),
                    mock.patch.object(project_service, "jira_client", return_value=self.jira),
                    mock.patch.object(runs, "jira_client", return_value=self.jira),
                    mock.patch.object(accounts, "check_token"),
@@ -175,21 +172,13 @@ class WebTest(Env):
         self.headers = resp.headers
         return resp.status, resp.getheader("Location"), text
 
-    def oauth_round_trip(self, location):
-        state = parse_qs(urlsplit(location).query)["state"][0]
-        return self.request("GET", f"/oauth/jira/callback?code=c0de&state={state}")
-
     def sign_in(self):
-        status, location, _ = self.request("GET", "/login/jira")
-        self.assertEqual(status, 303)
-        return self.oauth_round_trip(location)
-
-    def connect(self):
-        """POST /jira/connect; returns the Atlassian URL its page opens."""
-        status, location, page = self.request("POST", "/jira/connect", {"csrf": self.csrf()})
-        self.assertEqual((status, location), (200, None))
-        self.assertIn("location.replace", page)
-        return html.unescape(re.search(r'id="continue" href="([^"]+)"', page).group(1))
+        """Open the page with a link, as the owner, who has the Jira account ME."""
+        if not self.users.owner_of(ME):
+            me = None if self.users.ids() else self.users.owner()
+            self.users.save_jira_account(me, ME, "Majid", "majid@example.com", [OFFICE], TOKEN)
+        self.users.set_owner(self.users.owner_of(ME))
+        return self.request("GET", f"/open?key={self.sessions.create_link()}")
 
     def csrf(self):
         return re.search(r'name="csrf" value="([^"]+)"', self.request("GET", "/")[2]).group(1)

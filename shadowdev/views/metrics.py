@@ -1,5 +1,4 @@
-"""The Metrics tab, for the admins (ShadowDev's ADMIN_EMAILS): the numbers monitoring reads from GET /metrics,
-across every developer's kept runs. Counts only, like /metrics."""
+"""The Metrics tab: the numbers monitoring reads from GET /metrics. Counts only, like /metrics."""
 import time
 
 from ..models.metrics import Metrics
@@ -41,9 +40,9 @@ def metrics_panel(found: Metrics, scraped: bool) -> str:
                       f'<th scope="col" class="num">Commands</th></tr></thead><tbody>{commands}</tbody></table></div>' if commands
                       else '<p class="muted">No Slack commands are kept yet.</p>')
     reads = ("Monitoring reads the same numbers from <code>GET /metrics</code>." if scraped
-             else "Set <code>METRICS_TOKEN</code> in <code>.env</code> to let monitoring read them from <code>GET /metrics</code>.")
-    return (page_head("Metrics", (), "", "Every developer's kept runs together: each one's latest 200 finished runs and all "
-                      "active ones. Counts only, no names, projects or issues. " + reads)
+             else "Set a metrics token on the Server tab to let monitoring read them from <code>GET /metrics</code>.")
+    return (page_head("Metrics", (), "", "The kept runs: the latest 200 finished ones and all "
+                      "active ones. " + reads)
             + tiles + '<section class="card" aria-label="Runs by status"><div class="card-head"><h3>Runs by status</h3>'
             '<a class="button secondary small" href="/?tab=metrics">Refresh</a></div>' + table + "</section>"
             + '<section class="card" aria-label="Slack commands"><div class="card-head"><h3>Slack commands</h3></div>'

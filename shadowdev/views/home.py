@@ -1,11 +1,9 @@
 """The developer's page: a sidebar with the sections (Overview, run issues, recent runs, live logs,
-projects, accounts, settings, activity, features) and who is signed in, and beside it their status and the
-section shown. Every section is in the page, so switching is instant; ?tab= picks the one shown, so
+projects, accounts, settings, server, activity, features), and beside it the section shown. Every section is in the page, so switching is instant; ?tab= picks the one shown, so
 links, reloads and the page after a form all land on the right one, with scripts off too."""
 from ..config import Config
 from ..models.activity import ActivityFilter, ActivityPage
 from ..models.command import CommandFilter, CommandPage
-from ..models.messenger import TEAMS
 from ..models.metrics import Metrics
 from ..models.overview import Overview
 from ..models.project import Project
@@ -16,19 +14,22 @@ from .activity import activity_panel
 from .commands import commands_panel
 from .components import alert, app_scripts, csrf_field, esc, page
 from .features import features_panel
-from .layout import automation_state, page_head, shell, sidebar, tabs_for
+from .layout import TABS, automation_state, page_head, shell, sidebar
 from .logs import logs_panel
 from .metrics import metrics_panel
 from .overview import needs_count, overview_panel
 from .projects import projects_panel
 from .runs import recent_panel, runs_panel
+from .server import server_panel
 from .settings import settings_panel
 
 # Success messages are fixed strings chosen by key, so nothing from the request is echoed.
 # Each names the tab its form is on, where the page opens after it (or with its error).
 NOTICES = {
-    "jira": ("accounts", "Jira account connected."),
-    "jira-removed": ("accounts", "Jira account removed, with the projects you ran with it."),
+    "people": ("overview", "Done. This ShadowDev is yours."),
+    "server": ("server", "Server settings saved."),
+    "jira": ("accounts", "Issue tracker account saved."),
+    "jira-removed": ("accounts", "Issue tracker account removed. Projects that used it need another one."),
     "github": ("accounts", "Code host account saved."),
     "github-removed": ("accounts", "Code host account removed. Projects that used it need another one."),
     "claude": ("accounts", "Claude account saved."),
@@ -43,8 +44,7 @@ NOTICES = {
     "mcp-revoked": ("accounts", "MCP token revoked. Clients that used it are refused from now on."),
     "project": ("projects", "Project saved."),
     "project-deleted": ("projects", "Project deleted."),
-    "joined": ("projects", "Project settings saved."),
-    "left": ("projects", "You left the project."),
+    "project-settings": ("projects", "Project settings saved."),
     "test-sent": ("projects", "Test message sent: look in your chat or your inbox."),
     "released": ("projects", "Tickets checked. What was moved, and what is missing, is under the project's status rules."),
     "queued": ("runs", "Queued. Progress shows up under Recent runs."),
@@ -60,7 +60,7 @@ NOTICES = {
 
 def first_tab(user: User) -> str:
     """Where a developer starts: the next setup step, or their runs once set up."""
-    if not (user.github_accounts and user.claude_accounts):
+    if not user.has_accounts:
         return "accounts"
     return "overview" if user.ready_projects else "projects"
 
@@ -70,18 +70,18 @@ def home_page(cfg: Config, user: User, projects: list[Project], secrets: dict[in
               claude_usage: dict[int, tuple[str, bool]] | None = None,
               activity: ActivityPage | None = None, overview: Overview | None = None,
               metrics: Metrics | None = None, commands: CommandPage | None = None, mcp_token: str = "",
-              mcp_created: float = 0, mcp_expires: float = 0) -> str:
+              mcp_created: float = 0, mcp_expires: float = 0, server: dict[str, str] | None = None) -> str:
     """`tab`: the one shown (a key of layout.TABS; anything else means first_tab). `error` and `notice`
     show at the top of that tab. `answering`: a run whose questions the Run issues tab's form answers.
     `claude_usage`: AccountService.claude_usage, per Claude account. `activity`: a page of UserRepository.activity.
-    `overview`: OverviewService.of the developer. `metrics`: the server's, for an admin (who gets the Metrics tab); else none.
+    `overview`: OverviewService.of the developer. `metrics`: the server's.
     `commands`: the developer's Slack commands (CommandLog.search). `mcp_token`: a token made just now, shown once;
-    `mcp_created`: when the developer's MCP token was made (0: none); `mcp_expires`: when it stops working (0: never)."""
+    `mcp_created`: when the developer's MCP token was made (0: none); `mcp_expires`: when it stops working (0: never).
+    `server`: the Server tab's values."""
     overview = overview or Overview()
     claude_usage = claude_usage or {}
     hidden = csrf_field(csrf)
-    tabs = tabs_for(metrics is not None)
-    if tab not in dict(tabs):
+    if tab not in dict(TABS):
         tab = first_tab(user)
     joined = [p for p in projects if p.id in user.subscriptions]
     panels = {
@@ -92,18 +92,18 @@ def home_page(cfg: Config, user: User, projects: list[Project], secrets: dict[in
         "commands": commands_panel(commands or CommandPage([], 0, CommandFilter())),
         "projects": projects_panel(cfg, user, projects, secrets, hidden, claude_usage),
         "accounts": accounts_panel(user, hidden, claude_usage, mcp_token, mcp_created, mcp_expires,
-                                      cfg.public_url + "/mcp", bool(cfg.jira_sites), TEAMS in cfg.oauth_apps),
+                                      cfg.local_url + "/mcp", bool(cfg.teams_app)),
         "settings": settings_panel(user, hidden),
+        "server": server_panel(server or {}, hidden),
         "activity": activity_panel(activity or ActivityPage([], 0, ActivityFilter())),
-        "metrics": metrics_panel(metrics, bool(cfg.metrics_token)) if metrics else "",
+        "metrics": metrics_panel(metrics or Metrics({}, 0, 0, 0, 0), bool(cfg.metrics_token)),
         "features": features_panel(),
     }
     sections = "".join(
         f'<section id="panel-{key}" role="tabpanel" aria-labelledby="tab-{key}"{"" if key == tab else " hidden"}>'
         f'{alert(error) + alert(notice, "notice") if key == tab else ""}{panels[key]}</section>'
-        for key, _ in tabs)
-    side = sidebar(user, hidden, tab, needs_count(user, overview), tabs=True,
-                   admin=metrics is not None)
+        for key, _ in TABS)
+    side = sidebar(user, tab, needs_count(user, overview), tabs=True)
     return page("ShadowDev", shell(side, sections) + app_scripts(nonce), theme, app=True)
 
 

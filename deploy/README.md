@@ -26,18 +26,17 @@ Installed as a service, systemd looks after it:
 |---|---|
 | Starts on boot | once the network is up |
 | Restarts after a crash | 10 seconds later |
-| Runs as a dedicated user | `shadowdev`, not you or root (see [docs/ADMIN.md](../docs/ADMIN.md#deployment-checklist)) |
+| Runs as you | the owner of the checkout, never root |
 | Stops gracefully | `systemctl stop` sends SIGTERM to the server only: runs in progress get up to 15 minutes to finish, queued runs start again with the server. Whatever is left after 16 minutes is killed |
 | Private files | `UMask=0077`: everything it creates is readable only by its user |
 | Logs | in the journal (`journalctl -u shadowdev`), and as always in `data/logs/` |
 
 ## Before installing
 
-On the server, as the `shadowdev` user, ShadowDev must already start by hand:
+ShadowDev must already start by hand:
 
-1. Follow [INSTALL.md](../INSTALL.md), sections 2 and 2A: the Jira sign-in app created, `.env`
-   filled in, `make install`.
-2. Install that user's toolchains (the `claude` CLI, node, uv) and check that `make up` starts the
+1. Follow [INSTALL.md](../INSTALL.md), sections 2 and 2A, with `make install`.
+2. Install the toolchains (the `claude` CLI, node, uv) and check that `make up` starts the
    server and the page opens. Then stop it (Ctrl+C).
 
 ## Installing
@@ -51,19 +50,20 @@ make service
 It installs `/etc/systemd/system/shadowdev.service` from [`shadowdev.service`](shadowdev.service),
 filled in for this checkout:
 
-- `User=`: the owner of the checkout, so check it out as the user ShadowDev runs as
+- `User=`: the owner of the checkout
 - `WorkingDirectory=` and `ExecStart=`: this checkout and its `.venv`
 - `Environment=PATH=`: the folders holding that user's `claude`, `node` and `uv`, found through their
   login shell. A service does not read the shell profile, so a tool missing here makes the server
   refuse to start, naming the tool
 
 It then starts the service and says whether it runs. Check it any time with `systemctl status
-shadowdev` and `curl http://127.0.0.1:8080/health` (with your `HOST` and `PORT`). After moving the
+shadowdev` and `curl http://127.0.0.1:8080/health` (with your port). After moving the
 checkout or installing a toolchain elsewhere, run `make service` again.
 
 ## Behind a reverse proxy
 
-Put HTTPS in front (nginx, Caddy, or a named Cloudflare tunnel) with `PUBLIC_URL` set to its address.
+Only needed for Jira's webhooks and monitoring: the page opens on this computer alone. Put HTTPS in front (a named Cloudflare
+tunnel, nginx or Caddy) and save its address as **Public address** on the Server tab.
 The server limits what it can: each request must arrive within 30 seconds, and the routes anyone can
 call are rate limited. It cannot limit request sizes or connections per address, so the proxy must:
 the largest body (`client_max_body_size` in nginx; 64 KB covers the forms, 1 MB the webhooks), how long
@@ -86,9 +86,9 @@ so the proxy's read timeout must exceed that, and buffering stays off for it. Se
 
 After changing `shadowdev.service`, run `make service` again.
 
-`make backup` works while the service runs. Schedule it, e.g. a daily cron job of the `shadowdev`
-user (`cd /home/shadowdev/ShadowDev && make backup`), and copy the backups off the machine with the
-key kept separately (see [docs/ADMIN.md](../docs/ADMIN.md#backups-and-the-key)).
+`make backup` works while the service runs. Schedule it, e.g. a daily cron job
+(`cd ~/ShadowDev && make backup`), and copy the backups off the machine with the
+key (`data/secret.key`) kept separately (see [docs/ADMIN.md](../docs/ADMIN.md#backups-and-the-key)).
 
 ## Don't mix it with `make upd`
 
@@ -105,7 +105,7 @@ top bar, run by [`desktop/shadowdev-tray.py`](desktop/shadowdev-tray.py):
 | | |
 |---|---|
 | The icon | in colour while the server answers its `/health`, faded while it doesn't; it starts at login |
-| Its menu | whether it runs, *Open ShadowDev* (the page at `PUBLIC_URL`), *Start server*, *Stop server* (runs in progress finish first; while stopping, *Stop now* stops them), *Open today's log*, *Hide icon until next login* (the server keeps running) |
+| Its menu | whether it runs, *Open ShadowDev* (its page, signed in), *Start server*, *Stop server* (runs in progress finish first; while stopping, *Stop now* stops them), *Open today's log*, *Hide icon until next login* (the server keeps running) |
 | The app menu entry | starts the icon, or opens the page when the icon runs; right-click it for *Open ShadowDev*, *Start server*, *Stop server* |
 | Starting and stopping | as `make upd` and `make down`, or with `systemctl` when `make service` installed it (it asks for your password). A server started in a terminal (`make up`, `make dev`) shows as running, and is stopped there |
 
@@ -114,8 +114,8 @@ tray protocol (StatusNotifierItem) over D-Bus itself, with `libdbusmenu-glib` fo
 has both; when the menu library is missing, `make desktop` installs `gir1.2-dbusmenu-glib-0.4` with
 `sudo apt-get`). Clicking the icon opens the page, in its own window when Chrome, Chromium, Edge or
 Brave is installed. Opening the page (the icon, *Open ShadowDev*, the app menu entry) starts the
-server first when it isn't running, and waits up to a minute for it to answer. It never
-reads `.env`: `python -m shadowdev addresses` says where the server answers. After updating ShadowDev, run `make desktop` again: it re-installs the entries and icons and restarts
+server first when it isn't running, and waits up to a minute for it to answer. `python -m shadowdev addresses`
+tells it where the server answers, and `open --print` gives it a link that opens the page signed in. After updating ShadowDev, run `make desktop` again: it re-installs the entries and icons and restarts
 the icon with the new version. `make desktop-remove`
 removes the entries, the icon files and the running icon; the server is left as it is.
 
@@ -123,9 +123,7 @@ removes the entries, the icon files and the running icon; the server is left as 
 same icon and menu entry for every user, without a checkout: the code in `/usr/lib/shadowdev`, the `shadowdev`
 command ([`deb/shadowdev`](deb/shadowdev)), and the server as a systemd user service
 ([`deb/shadowdev.service`](deb/shadowdev.service)) that the icon starts and stops with `systemctl --user`. An
-installed copy keeps `.env` in `~/.config/shadowdev/` and `data/` and `worktrees/` in `~/.local/share/shadowdev/`
-(`config.places`); the icon's first start runs `shadowdev init`, which writes the `.env` with a new key, and opens
-it. [`deb/build.sh`](deb/build.sh) lists what goes where. INSTALL.md, 2E, is the user's side.
+installed copy keeps `data/` and `worktrees/` in `~/.local/share/shadowdev/` (`config.places`). [`deb/build.sh`](deb/build.sh) lists what goes where. INSTALL.md, 2E, is the user's side.
 
 ## macOS, Windows and Linux with Docker
 
@@ -143,7 +141,7 @@ again after a crash. `make docker-down` stops it until the next `make docker-up`
 `docker.service` stays enabled, since other containers may need it).
 
 Docker Desktop is a desktop app: on macOS and Windows, ShadowDev runs while you are signed in, and
-pauses while the computer sleeps. For a team server that is always on, use Linux.
+pauses while the computer sleeps.
 
 ## Docker
 
@@ -157,8 +155,8 @@ What the container gets, and why:
 | Setting | Why |
 |---|---|
 | A user of its own (`HOST_UID`/`HOST_GID`: yours) | not root; files in the mounted `data/` stay yours. The code in the image is root's, so the server can't change it |
-| `.env` mounted read-only as a file | never `env_file`: secrets stay in `Config`, out of the process environment that commands inherit |
-| `HOST=0.0.0.0` inside, published on `127.0.0.1:8080` | reachable from this machine only, as without Docker; put a proxy with https in front to share it |
+| `data/` mounted from the checkout | the database, its key, logs and Claude's config outlive the container, and a server run directly finds them too |
+| `HOST=0.0.0.0` inside, published on `127.0.0.1:8080` | reachable from this machine only, as without Docker; put a proxy with https in front for webhooks |
 | `seccomp`, `apparmor` and `systempaths` unconfined | what `bwrap` needs to build each run's sandbox inside the container: user namespaces, mounts, and a `/proc` of its own. Docker's default profiles refuse these to everything in a container |
 | `cap_drop: ALL`, `no-new-privileges` | in exchange: the container has no Linux capabilities and can't gain any, so code that got out of a run's sandbox is still an unprivileged user in a container |
 | `stop_grace_period: 16m`, tini as PID 1 | `docker compose stop` is graceful like `systemctl stop`: runs in progress get up to 15 minutes. A second `docker compose kill -s TERM shadowdev` while it stops stops them at once. tini reaps the processes runs leave behind |

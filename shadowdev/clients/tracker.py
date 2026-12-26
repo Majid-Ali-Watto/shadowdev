@@ -65,12 +65,12 @@ def since(minutes: int) -> str:
 
 
 class TrackerClient:
-    """One site of a tracker, acting as one developer through their OAuth grant."""
+    """One site of a tracker, acting as one of the developer's accounts there, with an access token."""
     move_along = Jira.move_along
 
-    def __init__(self, site: Tracker, access_token: Callable[[], str], credential: str | None = None):
+    def __init__(self, site: Tracker, token: str, credential: str | None = None):
         self.site = site
-        self._access_token, self._credential = access_token, credential
+        self._token, self._credential = token, credential
         self._files: list[tuple[str, dict]] = []  # of the issues read: (address, headers), found by their number from 1
         self._known_me: dict | None = None
 
@@ -81,7 +81,7 @@ class TrackerClient:
         raise NotImplementedError
 
     def is_member(self) -> bool:
-        """Whether the account belongs to the site's organization: only its people may sign in."""
+        """Whether the account belongs to the site's organization."""
         raise NotImplementedError
 
     def _api(self) -> str:
@@ -93,7 +93,7 @@ class TrackerClient:
     # Shared
 
     def _headers(self) -> dict:
-        return {"Authorization": f"Bearer {self._access_token()}"}
+        return {"Authorization": f"Bearer {self._token}"}
 
     def _request(self, method: str, path: str, body=None, headers: dict | None = None):
         return guarded(self._credential, NAMES[self.site.kind], request_json, method, self._api() + path,

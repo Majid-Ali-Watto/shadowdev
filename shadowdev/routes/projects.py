@@ -1,4 +1,4 @@
-"""Adding, editing and deleting projects, and joining and leaving them."""
+"""Adding, editing and deleting projects, and choosing their accounts and automation."""
 import secrets
 
 from ..models.project import Project
@@ -38,13 +38,12 @@ def show_editor(req: Request, user, csrf: str, project: Project | None, values: 
     statuses = service.jira_statuses(user, project.cloud_id if project else values.get("cloud_id", ""),
                                      values.get("jira_keys", ""))
     needs = needs_count(user, req.app.overview.of(user))
-    req.html(project_page(req.app.cfg, user, values, project, secret, csrf, nonce, req.theme(), error, statuses, needs,
-                          user.is_admin(req.app.cfg.admin_emails)),
+    req.html(project_page(req.app.cfg, user, values, project, secret, csrf, nonce, req.theme(), error, statuses, needs),
              nonce, status=status)
 
 
 def editor(req: Request) -> None:
-    """GET /project (add) or /project?id=N (edit, for its owner)."""
+    """GET /project (add) or /project?id=N (edit)."""
     session = req.session()
     user = req.app.users.get(session[1]) if session else None
     if not user:
@@ -52,7 +51,7 @@ def editor(req: Request) -> None:
     project = None
     if req.arg("id"):
         try:
-            project = req.app.project_service.owned_project(user, id_text(req.arg("id")))
+            project = req.app.project_service.visible_project(user, id_text(req.arg("id")))
         except UserError:
             return req.redirect("/")
     show_editor(req, user, session[2], project, project_values(project) if project else {})
@@ -66,7 +65,9 @@ def save(req: Request, post: FormPost) -> None:
     rows = [{f: columns[f][i] if i < len(columns[f]) else "" for f in REPO_FIELDS} for i in range(count)]
     form = ProjectForm(
         name=post.form.get("name", ""), cloud_id=post.form.get("cloud_id", ""), jira_keys=post.form.get("jira_keys", ""),
-        github_account_id=id_text(post.form.get("github_account_id", "")), root_cause_field=post.form.get("root_cause_field", ""),
+        github_account_id=id_text(post.form.get("github_account_id", "")), jira_account_id=id_text(post.form.get("jira_account_id", "")),
+        claude_account_id=id_text(post.form.get("claude_account_id", "")), slack_account_id=id_text(post.form.get("slack_account_id", "")),
+        root_cause_field=post.form.get("root_cause_field", ""),
         start_statuses=post.form.get("start_statuses", ""), review_statuses=post.form.get("review_statuses", ""),
         slack_channel=post.form.get("slack_channel", ""), chat_webhook=post.form.get("chat_webhook", ""),
         chat_webhook_remove=post.form.get("chat_webhook_remove") == "on", status_rules=post.form.get("status_rules", ""),
@@ -80,7 +81,7 @@ def save(req: Request, post: FormPost) -> None:
         project = None
         if project_id:
             try:
-                project = req.app.project_service.owned_project(post.user, project_id)
+                project = req.app.project_service.visible_project(post.user, project_id)
             except UserError:
                 pass
         values = {**post.form, "repos": [r for r in rows if any(r.values())] or [{}]}
@@ -88,20 +89,20 @@ def save(req: Request, post: FormPost) -> None:
     req.redirect("/?ok=project")
 
 
-def join(req: Request, post: FormPost) -> None:
+def set_up(req: Request, post: FormPost) -> None:
     # Base branch fields are named base:<repo>; repo names contain no ":". Automation settings are
     # named set:<setting>, sent with the marker `settings` (an unticked checkbox sends nothing).
     bases = {name.removeprefix("base:"): value for name, value in post.form.items() if name.startswith("base:")}
     settings = ({name.removeprefix("set:"): value for name, value in post.form.items() if name.startswith("set:")}
                 if "settings" in post.form else None)
     ids = {name: id_text(post.form.get(name, "")) for name in ("project_id", "jira_account_id", "github_account_id",
-                                                                "claude_account_id")}
-    req.app.project_service.join(post.user, ids["project_id"], ids["jira_account_id"], ids["github_account_id"],
-                                 ids["claude_account_id"], post.form.get("mode", ""), bases, settings)
+                                                                "claude_account_id", "slack_account_id")}
+    req.app.project_service.set_up(post.user, ids["project_id"], ids["jira_account_id"], ids["github_account_id"],
+                                 ids["claude_account_id"], post.form.get("mode", ""), bases, settings, ids["slack_account_id"])
 
 
 def statuses(req: Request) -> None:
-    """GET /project/statuses?id=N: the Jira statuses of a project the developer can see, one per line,
+    """GET /project/statuses?id=N: the Jira statuses of a project, one per line,
     suggested in its automation settings."""
     session = req.session(renew=False)
     user = req.app.users.get(session[1]) if session else None
@@ -110,7 +111,7 @@ def statuses(req: Request) -> None:
     except UserError:
         names = None
     if names is None:
-        return req.json(404, "not found")  # also a project on a site the developer can't reach
+        return req.json(404, "not found")
     req.text("\n".join(names))
 
 
@@ -122,11 +123,9 @@ ROUTES = {
     ("POST", "/project/save"): Route(save),
     ("POST", "/project/delete"): Route(action("project-deleted", lambda req, p: req.app.project_service.delete(
         p.user, id_text(p.form.get("project_id", ""))))),
-    ("POST", "/project/join"): Route(action("joined", join)),
+    ("POST", "/project/settings"): Route(action("project-settings", set_up)),
     ("POST", "/project/release"): Route(action("released", lambda req, p: req.app.releases.check_now(
         p.user, id_text(p.form.get("project_id", ""))))),
     ("POST", "/project/test-message"): Route(action("test-sent", lambda req, p: req.app.notification_tests.send(
         p.user, id_text(p.form.get("project_id", "")), p.form.get("way", ""))), limit=TEST_MESSAGE_LIMIT),
-    ("POST", "/project/leave"): Route(action("left", lambda req, p: req.app.project_service.leave(
-        p.user, id_text(p.form.get("project_id", ""))))),
 }

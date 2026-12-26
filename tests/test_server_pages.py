@@ -47,7 +47,7 @@ class RequestTest(unittest.TestCase):
     """What a request is answered with: a page's security headers, and whose forms it accepts."""
 
     def setUp(self):
-        self.app = mock.Mock(cfg=mock.Mock(public_url="http://localhost:8080"))
+        self.app = mock.Mock()
 
     def request(self, headers: dict) -> Request:
         return Request(mock.Mock(path="/", headers=headers), self.app)
@@ -60,10 +60,12 @@ class RequestTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.request({}).html("<p>x</p>", nonce="")
 
-    def test_a_form_must_come_from_the_public_url_or_this_machine_by_either_name(self):
+    def test_a_form_must_come_from_this_machine_by_either_name(self):
         for origin, allowed in ((None, True), ("http://localhost:8080", True), ("http://127.0.0.1:8080", True),
-                                ("http://localhost:9999", False), ("https://evil.example", False), ("null", False)):
-            self.assertEqual(self.request({"Origin": origin} if origin else {}).same_origin(), allowed, origin)
+                                ("http://localhost:9999", False),
+                                ("https://shadowdev.example.com", False), ("https://evil.example", False), ("null", False)):
+            headers = {"Host": "localhost:8080", **({"Origin": origin} if origin else {})}
+            self.assertEqual(self.request(headers).same_origin(), allowed, origin)
 
 
 class RouteTableTest(unittest.TestCase):
@@ -71,7 +73,7 @@ class RouteTableTest(unittest.TestCase):
 
     def test_the_routes_anyone_can_call_without_signing_in_are_known_and_limited(self):
         anonymous = {key for key, route in ROUTES.items() if route.anonymous}
-        self.assertEqual(anonymous, {("GET", "/"), ("GET", "/login/jira"), ("GET", "/oauth/jira/callback"),
+        self.assertEqual(anonymous, {("GET", "/"), ("GET", "/open"), ("GET", "/oauth/callback"),
                                      ("POST", "/webhook"), ("GET", "/health"), ("GET", "/metrics"),
                                      ("POST", "/mcp"), ("GET", "/mcp")})  # /mcp: no session, but every request needs its token
         for key in anonymous:
@@ -104,7 +106,7 @@ class OverviewTest(unittest.TestCase):
     def setUp(self):
         limits.USAGE.clear()
         self.addCleanup(limits.USAGE.clear)
-        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock(), mock.Mock())
+        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock())
         self.uid = add_developer(self.app.users, "acc-majid")
         self.market = add_project(self.app.projects, self.uid, "marketplace", ["MAR"])
         join(self.app.users, self.uid, self.market, "acc-majid",
@@ -198,7 +200,7 @@ class PagesWebTest(WebTest):
         self.assertEqual(self.request("GET", f"/runs?page={q}")[0], 200)
         self.assertEqual(self.request("POST", "/github/remove", {"csrf": self.csrf(), "github_account_id": two})[0], 400)
         self.assertEqual(self.request("POST", "/stop", {"csrf": self.csrf(), "run_id": two})[0], 400)
-        self.assertEqual(self.request("POST", "/project/join", {"csrf": self.csrf(), "project_id": two})[0], 400)
+        self.assertEqual(self.request("POST", "/project/settings", {"csrf": self.csrf(), "project_id": two})[0], 400)
         self.assertEqual(self.request("POST", "/github", headers={"Content-Length": two})[0], 413)
         self.assertEqual(self.request("POST", f"/webhook?project={q}", {"a": "1"})[0], 401)
 
@@ -226,17 +228,15 @@ class PagesWebTest(WebTest):
         csrf = self.csrf()
         self.assertEqual(self.headers["Referrer-Policy"], "same-origin")
         self.assertEqual(self.request("POST", "/github", {"csrf": csrf, "github_token": "gh"}, {"Origin": "null"})[0], 403)
-        # On this machine the server answers by either loopback name at its public port (make dev).
+        # The page is opened by either loopback name, at the port the browser used: Docker may publish another than the server's.
+        for port in (self.port, 9090):
+            self.assertEqual(self.request("POST", "/github", {"csrf": csrf, "github_token": "gh"},
+                                          {"Origin": f"http://localhost:{port}", "Host": f"127.0.0.1:{port}"})[0], 303)
+        # Another program's page on this computer, and another site's name pointed here, are not ShadowDev's.
         self.assertEqual(self.request("POST", "/github", {"csrf": csrf, "github_token": "gh"},
-                                      {"Origin": "http://127.0.0.1:8080"})[0], 303)
-        # Host is not trusted: a page of another site sending a matching Host is refused.
-        self.assertEqual(self.request("POST", "/github", {"csrf": csrf, "github_token": "gh"},
-                                      {"Origin": f"http://127.0.0.1:{self.port}", "Host": f"127.0.0.1:{self.port}"})[0], 403)
+                                      {"Origin": "http://localhost:9999"})[0], 403)
         self.assertEqual(self.request("POST", "/github", {"csrf": csrf, "github_token": "gh"},
                                       {"Origin": "http://evil.example", "Host": "evil.example"})[0], 403)
-        # Behind a proxy that rewrites Host, the public URL is the origin.
-        self.assertEqual(self.request("POST", "/github", {"csrf": csrf, "github_token": "gh"},
-                                      {"Origin": self.cfg.public_url, "Host": "127.0.0.1:9"})[0], 303)
 
     def test_bad_requests_are_answered_not_crashed(self):
         self.sign_in()
@@ -283,7 +283,7 @@ class PagesWebTest(WebTest):
         self.assertNotIn("secret", text)  # no issue, project, developer or message
         self.assertNotIn("marketplace", text)
 
-    def test_the_metrics_tab_is_only_for_admins_and_holds_counts_only(self):
+    def test_the_metrics_tab_holds_counts_only(self):
         self.pool.load.return_value = (2, 3)
         self.sign_in()
         uid = self.me().id
@@ -293,19 +293,11 @@ class PagesWebTest(WebTest):
         self.runs.set_record(done, 5400.0, 1.25, 4, "log")
         said = self.app.command_log.add(uid, "1.0", "work", "work on hidden words")
         self.app.command_log.finish(said, "work", "refused", "not yours")
-        page = self.request("GET", "/?tab=metrics")[2]  # not an admin: no tab, no numbers, and the first tab opens
-        self.assertNotIn('data-tab="metrics"', page)
-        self.assertNotIn('id="panel-metrics"', page)
-        self.assertNotIn("Runs by status", page)
-        for admins in ((), ("someone@example.com",)):
-            self.app.cfg = dataclasses.replace(self.app.cfg, admin_emails=admins)
-            self.assertNotIn('data-tab="metrics"', self.request("GET", "/")[2])
-        self.app.cfg = dataclasses.replace(self.app.cfg, admin_emails=("majid@example.com",))
         page = self.request("GET", "/?tab=metrics")[2]
         self.assertIn('data-tab="metrics" aria-selected="true"', page)
         panel = page.split('id="panel-metrics"')[1].split('id="panel-features"')[0]
         for text in ("Runs by status", "$1.25", "1h 30m", '<span class="badge done">done</span>', ">2</div>", "3 waiting",
-                     "Set <code>METRICS_TOKEN</code>", "<td>work</td>", '<span class="badge refused">refused</span>'):
+                     "Set a metrics token on the Server tab", "<td>work</td>", '<span class="badge refused">refused</span>'):
             self.assertIn(text, panel)
         self.assertNotIn("hidden words", panel)
         self.assertNotIn("not yours", panel)
@@ -366,15 +358,15 @@ class PagesWebTest(WebTest):
         self.assertIn("1–20 of 26 commands", panel("&cstatus=bogus&ckind=bogus&cpage=x"))  # unknown values are left out
         self.assertIn("No commands match", panel("&cq=%25"))  # % is text, not a wildcard
 
-    def test_sign_in_and_webhook_are_rate_limited_per_client(self):
+    def test_opening_and_webhook_are_rate_limited_per_client(self):
         self.freeze_the_limiter()
         for _ in range(30):
-            self.assertEqual(self.request("GET", "/login/jira")[0], 303)
-        status, _, body = self.request("GET", "/login/jira")
+            self.assertEqual(self.request("GET", "/open")[0], 400)
+        status, _, body = self.request("GET", "/open")
         self.assertEqual((status, body), (429, '{"status": "too many requests"}'))
         self.assertTrue(1 <= int(self.headers["Retry-After"]) <= 60)
         # Behind a proxy on this machine, each client is counted by the address the proxy gives.
-        self.assertEqual(self.request("GET", "/login/jira", headers={"X-Forwarded-For": "203.0.113.9"})[0], 303)
+        self.assertEqual(self.request("GET", "/open", headers={"X-Forwarded-For": "203.0.113.9"})[0], 400)
         self.assertEqual(self.request("GET", "/health")[0], 200)  # other routes are not limited
 
     def test_features_tab_explains_shadowdev(self):
@@ -430,7 +422,7 @@ class PagesWebTest(WebTest):
 
     def test_signed_in_pages_are_parts_of_the_app(self):
         login = self.request("GET", "/")[2]
-        self.assertNotIn("<main data-app>", login)  # outside the app: forms there leave for Atlassian
+        self.assertNotIn("<main data-app>", login)  # outside the app
         self.assertIn("ShadowDev.mount(", login)  # its theme switcher
         self.sign_in()
         page = self.request("GET", "/")[2]
@@ -439,7 +431,7 @@ class PagesWebTest(WebTest):
             self.assertIn(Path(settings_routes.__file__).parents[1].joinpath("views/static", name).read_text(), page)
         self.assertEqual(page.count("<script nonce="), 8)
         # Forms that leave the app load in full.
-        for action in ("/logout", "/jira/connect", "/delete-account"):
+        for action in ("/delete-account",):
             self.assertRegex(page, rf'<form method="post" action="{action}" data-reload')
         editor = self.request("GET", "/project")[2]
         self.assertIn("<main data-app>", editor)
@@ -448,11 +440,8 @@ class PagesWebTest(WebTest):
         self.assertIn('<a href="/?tab=overview">', editor)
         self.assertNotIn('id="tab-projects"', editor)  # links, not tabs of this page
         self.assertIn('<nav class="crumbs" aria-label="Breadcrumb"><a href="/?tab=projects">Projects</a>', editor)
-        self.assertIn('action="/logout" data-reload data-confirm=', editor)
-        # Forms that delete, stop, change or sign out ask first, saying what follows.
-        self.assertIn('action="/logout" data-reload data-confirm="Only this browser is signed out. Automation keeps '
-                      'working on your issues." data-confirm-title="Sign out?" data-confirm-action="Sign out">', page)
-        self.assertIn('data-confirm-title="Delete your ShadowDev account?" data-confirm-action="Delete account" '
+        # Forms that delete, stop or change something ask first, saying what follows.
+        self.assertIn('data-confirm-title="Delete everything?" data-confirm-action="Delete everything" '
                       'data-confirm-danger>', page)
         self.assertIn('action="/pause" data-confirm=', page)
         self.assertIn('action="/limits" data-confirm=', page)

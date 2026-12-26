@@ -17,7 +17,6 @@ from ..automation.agent import claude_config_dir
 from ..automation.cancel import Cancelled, CancelToken
 from ..automation.pipeline import ask_for_review, ask_for_reviews, notify_developer, process_issues
 from ..automation.timing import END, duration
-from ..clients.atlassian import AtlassianOAuth
 from ..clients.forges import forge
 from ..clients.trackers import jira_client
 from ..config import Config
@@ -84,7 +83,7 @@ class RunQueue:
     whether it is still queued (it never starts) or running (it stops at once: see cancel.py)."""
 
     def __init__(self, cfg: Config, users: UserRepository, projects: ProjectRepository, runs: RunRepository,
-                 oauth: AtlassianOAuth, reviews: ReviewRepository | None = None, workers: int = MAX_WORKERS,
+                 reviews: ReviewRepository | None = None, workers: int = MAX_WORKERS,
                  held: HeldRepository | None = None):
         self.cfg = cfg
         self.held = held  # set: runs outside their developer's working hours leave their PRs for them
@@ -92,7 +91,6 @@ class RunQueue:
         self.users = users
         self.projects = projects
         self.runs = runs
-        self.oauth = oauth
         self.reviews = reviews  # set: the PRs runs open are tracked, to act on their review comments
         self._queue = FairQueue(lambda user_id: users.limits(user_id).max_parallel_runs, self._lane)
         self._pending: set[tuple[str, str]] = set()  # (Jira site, issue key) queued or running
@@ -477,7 +475,7 @@ class RunQueue:
             log.info("%s: its Claude account is at its limit; working with %s", label, actor.claude.label)
         self.runs.update(run_id, "running")
         self.runs.set_accounts(run_id, f"{actor.github.where} {actor.github.login}; {actor.claude.where} {actor.claude.label}")
-        jira = jira_client(self.oauth, self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
+        jira = jira_client(self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
         github = forge(actor.github.host, actor.github.token)
         if self.held:  # comments on tickets and PRs, as people read them, wait for the developer's working hours
             held = lambda service, call, args: self.held.hold_call(user_id, project_id, service, call, args)
@@ -549,7 +547,7 @@ class RunQueue:
         Direct messages are never held for working hours. Never raises: the run's end is recorded already."""
         label = ", ".join(job.keys)
         text = (f"{label} in {project.name} failed: {' '.join(message.split())[:MAX_TOLD_CHARS]}\n"
-                f"Log and Retry: {self.cfg.public_url}/?tab=recent")
+                f"Log and Retry: {self.cfg.local_url}/?tab=recent")
         try:
             notify_developer(actor, self.cfg, "failures", f"{label}: the run failed", text, label, project.site_url,
                              () if job.work else job.keys)

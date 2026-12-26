@@ -1,8 +1,8 @@
 """Moving finished tickets along the Jira workflow once they are complete, e.g. Ready for Release ->
 Done when the ticket has its fix version, parent, estimate and logged time (and, for a bug, its root
-cause), or In Progress -> PR Review once a comment links its PR. A project's owner sets its rules
-(none by default: workflows differ);
-each developer switches the moves on for themselves (Settings.release_moves), and they act only on tickets assigned to that developer."""
+cause), or In Progress -> PR Review once a comment links its PR. A project has its own rules
+(none by default: workflows differ), switched on in its settings (Settings.release_moves); they act only on tickets
+assigned to the developer."""
 import json
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
@@ -41,7 +41,7 @@ class StatusRule:
         return f"{self.from_status} -> {self.to_status}" + (f": {checks}" if checks else "")
 
 
-DEFAULT_RULES: tuple[StatusRule, ...] = ()  # workflows differ: a project's owner writes its own
+DEFAULT_RULES: tuple[StatusRule, ...] = ()  # workflows differ: a project writes its own
 
 
 def parse_rules(text: str) -> tuple[StatusRule, ...]:

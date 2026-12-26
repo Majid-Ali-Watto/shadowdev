@@ -1,8 +1,7 @@
-# Never in the image: secrets (.env, data/ with the token database and Claude config), live run
-# workspaces, and what the build makes again. The .env and data/ are mounted when the container runs.
+# Never in the image: secrets (data/ with the token database, its key and Claude config; an older ShadowDev's .env),
+# live run workspaces, and what the build makes again. data/ is mounted when the container runs.
 .env
 .env.*
-!.env.example
 .claude/
 data/
 worktrees/

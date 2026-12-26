@@ -284,7 +284,7 @@ def email_developer(actor: Actor, cfg: Config, subject: str, text: str, label: s
     """Email the developer at the address of the project's Jira account. False when it wasn't sent."""
     if not (cfg.smtp and actor.email):
         log.warning("%s: could not email %s: %s", label, actor.display_name,
-                    "the server has no SMTP account (SMTP_HOST)" if not cfg.smtp else "their Jira account shows no email")
+                    "there is no SMTP server (Server tab)" if not cfg.smtp else "their Jira account shows no email")
         return False
     try:
         send_mail(cfg.smtp, actor.email, subject, text, html)

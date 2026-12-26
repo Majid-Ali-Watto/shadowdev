@@ -125,7 +125,7 @@ class McpAuthTest(McpWebTest):
         token = self.my_token()
         ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
         self.assertEqual(self.rpc(ping, token, origin="http://evil.example")[0], 403)
-        self.assertEqual(self.rpc(ping, token, origin=self.cfg.public_url)[0], 200)
+        self.assertEqual(self.rpc(ping, token, origin=f"http://localhost:{self.port}")[0], 200)
 
     def test_a_body_over_the_cap_is_refused(self):
         self.developer()

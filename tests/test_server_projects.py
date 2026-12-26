@@ -1,4 +1,4 @@
-"""Projects: adding, editing, joining and leaving them; their Jira options, working hours and notifications."""
+"""Projects: adding, editing and deleting them; their Jira options, working hours and notifications."""
 import dataclasses
 import json
 import re
@@ -18,7 +18,7 @@ from tests.server_base import ME, ME_HOME, Env, WebTest
 
 
 class EmailAddressTest(Env):
-    def test_the_address_typed_first_then_the_projects_accounts_then_the_sign_in(self):
+    def test_the_address_typed_first_then_the_projects_accounts_then_the_first(self):
         me = self.developer()  # Jira acc-majid@x, GitHub acc-majid@x
         user = self.users.get(me)
         sub = user.subscriptions[self.market.id]
@@ -29,7 +29,7 @@ class EmailAddressTest(Env):
             (user, Settings(), (f"{ME}@x", "of your Jira account")),
             (dataclasses.replace(user, jira_accounts=(jira,)), Settings(), (f"{ME}@x", "of your GitHub account")),
             (dataclasses.replace(user, jira_accounts=(jira,), github_accounts=(github,), email="me@signin.example"),
-             Settings(), ("me@signin.example", "you signed in with")),  # never GitHub's noreply address
+             Settings(), ("me@signin.example", "of your first issue tracker account")),  # never GitHub's noreply address
             (dataclasses.replace(user, jira_accounts=(jira,), github_accounts=(github,), email=""), Settings(), ("", "")),
         )
         for who, chosen, expected in cases:
@@ -76,13 +76,13 @@ class NotificationTestsTest(Env):
         self.send("slack", 1000)
         with self.assertRaisesRegex(UserError, "Wait 21 seconds"):
             self.send("email", 1010)  # one wait for both ways
-        self.users.remove_slack(self.me_id)
+        self.users.remove_slack(self.me_id, self.users.get(self.me_id).slacks[0].id)
         with self.assertRaisesRegex(UserError, "Connect Slack or another chat on the Accounts tab first"):
             self.send("slack", 2000)
         self.tests.cfg = self.cfg  # no SMTP
-        with self.assertRaisesRegex(UserError, "needs SMTP_HOST"):
+        with self.assertRaisesRegex(UserError, "SMTP server on the Server tab"):
             self.send("email", 2000)
-        with self.assertRaisesRegex(UserError, "Join the project first"):
+        with self.assertRaisesRegex(UserError, "Save the project's accounts first"):
             self.send("pigeon", 2000)
         self.slack.post.side_effect = HTTPError("Slack chat.postMessage: token_revoked", 400)
         self.users.save_slack(self.me_id, "xoxp-1", "U0000MEME0", "acme")
@@ -126,20 +126,17 @@ class SlackMembersTest(unittest.TestCase):
 
 
 class ProjectsWebTest(WebTest):
-    """Projects: adding, editing, joining and leaving them; their Jira options, working hours and notifications."""
+    """Projects: adding, editing and deleting them; their Jira options, working hours and notifications."""
 
     def test_personal_and_office_accounts_and_projects(self):
         self.sign_in()
         csrf = self.csrf()
         self.assertIn("Not active yet", self.request("GET", "/")[2])
 
-        # Connect the personal Jira account: a CSRF-checked POST, then Atlassian, then back as the same developer.
-        # The POST answers with a page opening Atlassian: a redirect would break the page's form-action CSP.
-        location = self.connect()
-        self.assertTrue(self.cookies["shadowdev_oauth_state"].startswith("connect."))
+        # Connect the personal Jira account too.
         self.me_jira = {"accountId": ME_HOME, "displayName": "Majid", "accountType": "atlassian"}
-        self.oauth.sites.return_value = [HOME]
-        self.assertEqual(self.oauth_round_trip(location)[1], self.cfg.public_url + "/?ok=jira")
+        self.assertEqual(self.request("POST", "/jira", {"csrf": csrf, "tracker": "jira", "tracker_site": HOME.url,
+                                                        "tracker_email": "me@home.example", "tracker_token": "tok"})[1], "/?ok=jira")
         me = self.me()
         self.assertEqual(([a.account_id for a in me.jira_accounts], set(me.sites)), ([ME, ME_HOME], {OFFICE.cloud_id, HOME.cloud_id}))
         self.assertEqual(self.users.owner_of(ME_HOME), me.id)
@@ -184,7 +181,7 @@ class ProjectsWebTest(WebTest):
         with mock.patch.object(accounts, "Slack") as slack:
             slack.return_value.whoami.return_value = {"user_id": "U0000MEME0", "team": "acme"}
             self.assertEqual(self.request("POST", "/slack", {"csrf": csrf, "slack_token": "xoxp-secret"})[1], "/?ok=slack")
-        self.assertEqual((self.me().slack.token, self.me().slack.user_id), ("xoxp-secret", "U0000MEME0"))
+        self.assertEqual((self.me().slacks[0].token, self.me().slacks[0].user_id), ("xoxp-secret", "U0000MEME0"))
         page = self.request("GET", "/")[2]
         self.assertIn("member U0000MEME0", page)
         self.assertNotIn("xoxp-secret", page)
@@ -226,11 +223,11 @@ class ProjectsWebTest(WebTest):
         # Join each with its own accounts; base branches must exist.
         join_form = lambda project, g, c, **kw: {"csrf": csrf, "project_id": project.id, "github_account_id": g.id,
                                                  "claude_account_id": c.id, "mode": "all", **kw}
-        self.assertIn("does not exist", self.request("POST", "/project/join", join_form(
+        self.assertIn("does not exist", self.request("POST", "/project/settings", join_form(
             market, gh["office"], cl["office"], **{"base:fe": "no-such-branch"}))[2])
-        self.assertEqual(self.request("POST", "/project/join", join_form(
-            market, gh["office"], cl["office"], **{"base:fe": "develop"}))[1], "/?ok=joined")
-        self.request("POST", "/project/join", {**join_form(side, gh["personal"], cl["personal"]), "mode": "bugs"})
+        self.assertEqual(self.request("POST", "/project/settings", join_form(
+            market, gh["office"], cl["office"], **{"base:fe": "develop"}))[1], "/?ok=project-settings")
+        self.request("POST", "/project/settings", {**join_form(side, gh["personal"], cl["personal"]), "mode": "bugs"})
         me = self.me()
         office, personal = me.actor(market.id), me.actor(side.id)
         self.assertEqual((office.jira_account_id, office.github.login, office.claude.label, office.mode, office.base_branches),
@@ -245,35 +242,35 @@ class ProjectsWebTest(WebTest):
         self.assertIn('<option value="5" selected>5 at a time</option>', page)  # each project's runs at the same time
         chosen = {"settings": "1", "set:auto_start": "on", "set:model": "sonnet", "set:publish": "draft",
                   "set:parallel_runs": "2", "set:priority": "high"}
-        self.assertEqual(self.request("POST", "/project/join", {**join_form(side, gh["personal"], cl["personal"]),
-                                                                "mode": "bugs", **chosen})[1], "/?ok=joined")
+        self.assertEqual(self.request("POST", "/project/settings", {**join_form(side, gh["personal"], cl["personal"]),
+                                                                "mode": "bugs", **chosen})[1], "/?ok=project-settings")
         for form in (chosen, {}):
-            self.request("POST", "/project/join", {**join_form(side, gh["personal"], cl["personal"]), "mode": "bugs", **form})
+            self.request("POST", "/project/settings", {**join_form(side, gh["personal"], cl["personal"]), "mode": "bugs", **form})
             mine = self.me().actor(side.id).settings
             self.assertEqual((mine.auto_start, mine.model, mine.publish, mine.fix_ci, mine.jira_comments, mine.max_runs,
                               mine.priority), (True, "sonnet", "draft", False, False, 2, "high"))
         self.assertEqual(self.me().actor(market.id).settings, Settings())  # the other project keeps its own
-        self.assertIn("is not a choice", self.request("POST", "/project/join", {
+        self.assertIn("is not a choice", self.request("POST", "/project/settings", {
             **join_form(side, gh["personal"], cl["personal"]), **chosen, "set:publish": "force-push"})[2])
-        self.assertIn("is not a choice", self.request("POST", "/project/join", {
+        self.assertIn("is not a choice", self.request("POST", "/project/settings", {
             **join_form(side, gh["personal"], cl["personal"]), **chosen, "set:parallel_runs": "50"})[2])
         # Each kind of message is told its own way, and the page says what is not set up for it.
         page = self.request("GET", "/")[2]
         for kind in ("notify_decisions", "notify_missing", "notify_failures"):
             self.assertIn(f'name="set:{kind}"', page)
         self.assertIn('<option value="both">Chat and email</option>', page)
-        self.assertIn("Everything is on this page too. This server sends no email: its .env needs SMTP_HOST.", page)
+        self.assertIn("Everything is on this page too. No email is sent: that needs an SMTP server on the Server tab.", page)
         # Emails about a project go to the address typed for it, else its accounts'.
         self.assertIn("Now: majid@example.com, the address of your Jira account.", self.request("GET", "/")[2])
-        email_me = lambda address: self.request("POST", "/project/join", {
+        email_me = lambda address: self.request("POST", "/project/settings", {
             **join_form(side, gh["personal"], cl["personal"]), **chosen, "set:notify_decisions": "email",
             "set:notify_address": address})
         self.assertIn("is not an email address", email_me("me@home.example, x@evil.example")[2])
-        self.assertEqual(email_me("me@home.example")[1], "/?ok=joined")
+        self.assertEqual(email_me("me@home.example")[1], "/?ok=project-settings")
         self.assertEqual(self.me().actor(side.id).email, "me@home.example")
         self.assertIn("Now: me@home.example, the address you chose.", self.request("GET", "/")[2])
         # The branches approved without a review must exist on GitHub: a typo would never match.
-        unreviewed = lambda source, into: self.request("POST", "/project/join", {
+        unreviewed = lambda source, into: self.request("POST", "/project/settings", {
             **join_form(side, gh["personal"], cl["personal"]), **chosen, "set:review_approve": "on",
             "set:approve_from": source, "set:approve_into": into})
         with mock.patch.object(project_service.gitops, "remote_branches", return_value=["main", "release/14", "release/15"]):
@@ -281,7 +278,7 @@ class ProjectsWebTest(WebTest):
             self.assertIn("Approve without review: no branch of ", page)
             self.assertIn(" matches hotfix/*, mian.", page)
             self.assertEqual(self.me().actor(side.id).settings.approve_from, "")  # nothing saved
-            self.assertEqual(unreviewed("release/*", "main")[1], "/?ok=joined")
+            self.assertEqual(unreviewed("release/*", "main")[1], "/?ok=project-settings")
         mine = self.me().actor(side.id).settings
         self.assertEqual((mine.approve_from, mine.approve_into), ("release/*", "main"))
         self.assertIn('name="set:approve_from" value="release/*"', self.request("GET", "/")[2])
@@ -359,34 +356,48 @@ class ProjectsWebTest(WebTest):
         self.assertIn("Active in 1 project:", page)  # under Overview's title
         self.assertIn('<a class="side-status ok" href="/?tab=projects" title="Active in 1 project:', page)
         self.assertIn(">Active · 1 project</a>", page)
-        # Its owner is its only member: they can't leave it (the project would be left to nobody); they delete it.
-        self.assertIn("delete the project instead", self.request("POST", "/project/leave", {"csrf": csrf, "project_id": side.id})[2])
-        self.assertIn(side.id, self.me().subscriptions)
         self.request("POST", "/project/delete", {"csrf": csrf, "project_id": side.id})
         self.assertIsNone(self.app.projects.get(side.id))
 
-        self.request("POST", "/logout", {"csrf": csrf})
-        self.assertIn("Sign in with Jira", self.request("GET", "/")[2])
+    def test_a_new_project_takes_the_accounts_chosen_for_it(self):
+        self.sign_in()
+        uid = self.me().id
+        add_developer(self.users, ME_HOME, user_id=uid)  # on the same site as the first
+        add_developer(self.users, ME, user_id=uid)
+        self.users.save_slack(uid, "xoxp-1", "U1", "office")
+        self.users.save_slack(uid, "xoxp-2", "U2", "home")
+        me = self.me()
+        page = self.request("GET", "/project")[2]
+        for name in ("jira_account_id", "claude_account_id", "slack_account_id"):
+            self.assertIn(f'<select name="{name}">', page)
+        home = {k: next(a.id for a in accounts if ME_HOME in (getattr(a, "account_id", ""), getattr(a, "label", "")))
+                for k, accounts in (("jira_account_id", me.jira_accounts), ("github_account_id", me.github_accounts),
+                                    ("claude_account_id", me.claude_accounts))}
+        form = {"csrf": self.csrf(), "name": "side", "cloud_id": OFFICE.cloud_id, "jira_keys": "SIDE", "repo_github": "acme/side",
+                **home, "slack_account_id": me.slacks[1].id}
+        self.assertEqual(self.request("POST", "/project/save", form)[1], "/?ok=project")
+        (side,) = self.app.project_service.visible(self.me())
+        actor = self.me().actor(side.id)
+        self.assertEqual((actor.jira_account_id, actor.github.login, actor.claude.label, actor.slack.team),
+                         (ME_HOME, ME_HOME, ME_HOME, "home"))
+        # Another project shares them, and the card changes one project only.
+        self.request("POST", "/project/save", {**form, "name": "two", "jira_keys": "TWO"})
+        self.request("POST", "/project/settings", {"csrf": self.csrf(), "project_id": side.id, "mode": "bugs", **home,
+                                                   "slack_account_id": me.slacks[0].id})
+        chats = {p.name: self.me().actor(p.id).slack.team for p in self.app.project_service.visible(self.me())}
+        self.assertEqual(chats, {"side": "office", "two": "home"})
 
-    def test_only_the_owner_edits_and_only_site_members_see_a_project(self):
+    def test_another_persons_project_is_not_shown_or_changed(self):
         sara = add_developer(self.users, "acc-sara")
         market = add_project(self.projects, sara, "marketplace", ["MAR"])
-        stranger = add_developer(self.users, "acc-home-only", sites=(HOME,))
         self.sign_in()
         csrf = self.csrf()
-        self.assertIn("marketplace", self.request("GET", "/")[2])  # same site: visible, joinable
-        self.assertNotIn(f"/project?id={market.id}", self.request("GET", "/")[2])
-        self.assertEqual(self.request("GET", f"/project?id={market.id}")[1], "/")
-        page = self.request("POST", "/project/save", {"csrf": csrf, "project_id": market.id, "name": "mine",
-                                                      "jira_keys": "MAR", "repo_github": ["acme/x"], "repo_test": ["true"]})[2]
-        self.assertIn("Only the project&#x27;s owner can change it", page)
-        self.assertIn("Only the project&#x27;s owner", self.request("POST", "/project/delete", {"csrf": csrf, "project_id": market.id})[2])
-        self.assertEqual(self.projects.get(market.id).name, "marketplace")
-        # A developer without access to the office site can't see or join it.
-        self.cookies = {"shadowdev_session": self.sessions.create(stranger)}
-        csrf = self.csrf()
         self.assertNotIn("marketplace", self.request("GET", "/")[2])
-        self.assertIn("No such project", self.request("POST", "/project/join", {"csrf": csrf, "project_id": market.id})[2])
+        self.assertEqual(self.request("GET", f"/project?id={market.id}")[1], "/")
+        for path, form in (("/project/save", {"name": "mine", "jira_keys": "MAR", "repo_github": ["acme/x"]}), ("/project/delete", {}),
+                           ("/project/settings", {})):
+            self.assertIn("No such project", self.request("POST", path, {"csrf": csrf, "project_id": market.id, **form})[2])
+        self.assertEqual(self.projects.get(market.id).name, "marketplace")
 
     def test_no_access_to_project_repos_or_jira_is_reported(self):
         self.sign_in()
@@ -441,7 +452,7 @@ class ProjectsWebTest(WebTest):
         self.projects.db.rotate()  # with a NULL webhook in it
         self.assertEqual(self.me().chat.url, hook)
         me = self.me()
-        self.assertIn("choose an account there", self.request("POST", "/project/join", {
+        self.assertIn("choose an account there", self.request("POST", "/project/settings", {
             "csrf": csrf, "project_id": saved.id, "jira_account_id": me.jira_accounts[0].id, "github_account_id": hub.id,
             "claude_account_id": me.claude_accounts[0].id, "mode": "bugs"})[2])
 
@@ -521,19 +532,19 @@ class ProjectsWebTest(WebTest):
         form = {"csrf": csrf, "project_id": market.id, "github_account_id": self.me().github_accounts[0].id,
                 "claude_account_id": self.me().claude_accounts[0].id, "mode": "all", "settings": "1", "set:auto_start": "on"}
         # The default lists statuses this workflow lacks: not checked. A status typed must be one of its own.
-        self.assertEqual(self.request("POST", "/project/join", {
-            **form, "set:auto_statuses": Settings.auto_statuses})[1], "/?ok=joined")
-        page = self.request("POST", "/project/join", {**form, "set:auto_statuses": "Backlog, Selectd"})[2]
+        self.assertEqual(self.request("POST", "/project/settings", {
+            **form, "set:auto_statuses": Settings.auto_statuses})[1], "/?ok=project-settings")
+        page = self.request("POST", "/project/settings", {**form, "set:auto_statuses": "Backlog, Selectd"})[2]
         self.assertIn("In one of these statuses: Selectd is not a status of MAR.", page)
         self.assertEqual(self.me().subscriptions[market.id].settings.auto_statuses, Settings.auto_statuses)
-        self.assertEqual(self.request("POST", "/project/join", {**form, "set:auto_statuses": "backlog, Selected"})[1],
-                         "/?ok=joined")
+        self.assertEqual(self.request("POST", "/project/settings", {**form, "set:auto_statuses": "backlog, Selected"})[1],
+                         "/?ok=project-settings")
         self.assertEqual(self.me().subscriptions[market.id].settings.auto_statuses, "backlog, Selected")
         # What was saved before (an older default, kept by an upgrade) is not checked again.
         sub = self.me().subscriptions[market.id]
         self.users.subscriptions.subscribe(uid, dataclasses.replace(sub, settings=Settings(auto_statuses="To Do, Ready for Pickup")))
-        self.assertEqual(self.request("POST", "/project/join", {**form, "set:auto_statuses": "To Do, Ready for Pickup"})[1],
-                         "/?ok=joined")
+        self.assertEqual(self.request("POST", "/project/settings", {**form, "set:auto_statuses": "To Do, Ready for Pickup"})[1],
+                         "/?ok=project-settings")
         # Only for a signed-in developer, and a project on a Jira site of theirs.
         stranger = add_developer(self.users, "acc-home", sites=(HOME,))
         other = add_project(self.projects, stranger, "elsewhere", ["ELS"], site=HOME)
@@ -577,10 +588,10 @@ class ProjectsWebTest(WebTest):
         page = self.request("GET", "/")[2]
         self.assertIn('<input type="checkbox" name="set:release_moves">', page)  # off by default
         self.assertIn("Status rules · Off: only when you check now", page)
-        self.assertIn("<li>None: its owner sets them</li>", page)  # no rules until the owner writes them
+        self.assertIn("<li>None: add them under Edit</li>", page)  # no rules until they are written
         self.assertIn("Not checked yet.", page)
 
-        # The owner sets the project's rules; a bad one is named.
+        # The project's rules are set; a bad one is named.
         form = {"csrf": csrf, "project_id": market.id, "name": "marketplace", "jira_keys": "MAR", "github_account_id":
                 self.me().github_accounts[0].id, "repo_github": ["acme/fe"], "repo_test": ["true"]}
         self.assertIn("Status rules: &#x27;luck&#x27; is not a check",
@@ -593,7 +604,7 @@ class ProjectsWebTest(WebTest):
         join_form = {"csrf": csrf, "project_id": market.id, "jira_account_id": self.me().subscriptions[market.id].jira_account_id,
                      "github_account_id": self.me().github_accounts[0].id, "claude_account_id": self.me().claude_accounts[0].id,
                      "mode": "bugs", "settings": "1", "set:release_moves": "on", "set:release_hours": "4"}
-        self.assertEqual(self.request("POST", "/project/join", join_form)[1], "/?ok=joined")
+        self.assertEqual(self.request("POST", "/project/settings", join_form)[1], "/?ok=project-settings")
         self.assertEqual((self.me().subscriptions[market.id].settings.release_moves,
                           self.me().subscriptions[market.id].settings.release_hours), (True, "4"))
 
@@ -647,8 +658,8 @@ class ProjectsWebTest(WebTest):
                      "github_account_id": self.me().github_accounts[0].id, "claude_account_id": self.me().claude_accounts[0].id,
                      "mode": "bugs", "settings": "1", "set:work_from": "09:00", "set:work_until": "17:30",
                      "set:day:mon": "on", "set:day:fri": "on", "set:work_timezone": "Asia/Karachi"}
-        self.assertIn("is not a time zone", self.request("POST", "/project/join", {**join_form, "set:work_timezone": "Mars/X"})[2])
-        self.assertEqual(self.request("POST", "/project/join", join_form)[1], "/?ok=joined")
+        self.assertIn("is not a time zone", self.request("POST", "/project/settings", {**join_form, "set:work_timezone": "Mars/X"})[2])
+        self.assertEqual(self.request("POST", "/project/settings", join_form)[1], "/?ok=project-settings")
         chosen = self.me().subscriptions[market.id].settings
         self.assertEqual((chosen.work_from, chosen.work_until, chosen.work_days, chosen.work_timezone),
                          ("09:00", "17:30", ("mon", "fri"), "Asia/Karachi"))

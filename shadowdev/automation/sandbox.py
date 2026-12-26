@@ -9,7 +9,7 @@ Built as an allowlist. Inside, a process sees:
   caches (writable, one set per project) mounted back
 - its own run's folders, writable; each clone's git dir read-only, at its own path and at the
   clone's .git (ShadowDev never trusts a .git in a work tree, so this is for tools only)
-- none of ShadowDev's files: not the .env, the token database or other runs' code
+- none of ShadowDev's files: not the token database, its key or other runs' code
 - an allowlisted environment, so no secrets
 - a memory and process cap, when systemd can give one (see limits_prefix), and tmpfs sizes
 The internet stays available (npm, uv). With `pasta` (the passt package) installed, the sandbox has a

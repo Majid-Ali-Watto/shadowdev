@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from ..automation import assistant, rules
-from ..clients.atlassian import AtlassianOAuth, JiraAccessLost
+from ..clients.atlassian import JiraAccessLost
 from ..clients.forges import forge
 from ..clients.github import GitHub
 from ..clients.messengers import messenger
@@ -26,7 +26,7 @@ from ..config import Config
 from ..models.forge import prs_in
 from ..models.overview import pr_state
 from ..models.tracker import Query
-from ..models.user import User
+from ..models.user import SlackAccount, User
 from ..repositories.command_log import CommandLog
 from ..repositories.projects import ProjectRepository
 from ..repositories.reviews import ReviewRepository
@@ -138,13 +138,13 @@ def parse(text: str, follow_up: bool = False) -> Command | None:
 
 
 class SlackCommands:
-    def __init__(self, cfg: Config, users: UserRepository, projects: ProjectRepository, oauth: AtlassianOAuth,
+    def __init__(self, cfg: Config, users: UserRepository, projects: ProjectRepository,
                  reviews: ReviewRepository, runs: RunRepository, run_service: RunService, history: CommandLog):
-        self.cfg, self.users, self.projects, self.oauth = cfg, users, projects, oauth
+        self.cfg, self.users, self.projects = cfg, users, projects
         self.reviews, self.runs, self.run_service, self.history = reviews, runs, run_service, history
         self._polled: dict[int, float] = {}  # developer -> when their conversation was last read
-        self._channels: dict[tuple[int, str], str] = {}  # (developer, Slack member) -> their conversation with themselves
-        self._failing: set[int] = set()  # developers whose Slack failed last time: said once, not every minute
+        self._channels: dict[int, str] = {}  # chat account -> its conversation with itself
+        self._failing: set[int] = set()  # chat accounts that failed last time: said once, not every minute
 
     def start(self) -> None:
         self.history.interrupted()
@@ -172,29 +172,31 @@ class SlackCommands:
 
     def _poll_user(self, uid: int, now: float) -> int:
         user = self.users.loadable(uid)
-        if not (user and user.slack) or user.slack.lost:  # a token Slack kept refusing is not sent again
-            return 0
+        # A token Slack kept refusing is not sent again.
+        return sum(self._poll_account(user, account, now) for account in (user.slacks if user else ()) if not account.lost)
+
+    def _poll_account(self, user: User, account: SlackAccount, now: float) -> int:
         try:
-            answered = self._read(user, now)
-            self._failing.discard(uid)
+            answered = self._read(user, account, now)
+            self._failing.discard(account.id)
             return answered
         except HTTPError as e:  # e.g. a token without the im scopes: said once
-            if uid not in self._failing:
+            if account.id not in self._failing:
                 log.warning("reading the Slack commands of %s failed (a token saved before this needs the scopes "
                             "im:history and im:write): %s", user.display_name, e)
-            self._failing.add(uid)
-            self._channels.pop((uid, user.slack.user_id), None)
+            self._failing.add(account.id)
+            self._channels.pop(account.id, None)
         except Exception:
             log.exception("reading the Slack commands of %s failed", user.display_name)
         return 0
 
-    def _read(self, user: User, now: float) -> int:
-        seen = self.users.commands_seen(user.id)
+    def _read(self, user: User, account: SlackAccount, now: float) -> int:
+        seen = self.users.commands_seen(account.id)
         if not seen:  # the first look: only what is said from now on counts
-            self.users.mark_commands_seen(user.id, f"{now:.6f}")
+            self.users.mark_commands_seen(account.id, f"{now:.6f}")
             return 0
-        slack, me = messenger(user.slack), user.slack.user_id
-        channel = self._channels.get((user.id, me)) or self._channels.setdefault((user.id, me), slack.own_dm(me))
+        slack, me = messenger(account), account.user_id
+        channel = self._channels.get(account.id) or self._channels.setdefault(account.id, slack.own_dm(me))
         history = slack.history(channel, RECENT_MESSAGES)
         answered, replies = self.history.threads(user.id)  # the messages it answered, and its answers
         # Each new message, with the thread it is in and what the developer wrote before it there. Replies in a thread are
@@ -216,9 +218,9 @@ class SlackCommands:
         for message in commands:
             # Read before it is acted on: a crash never starts one twice. The ones after it are still unread, so a
             # restart (or a crash) answers them, instead of leaving them acknowledged and unanswered.
-            self.users.mark_commands_seen(user.id, message.ts)
+            self.users.mark_commands_seen(account.id, message.ts)
             self._answer(user, slack, channel, message)
-        self.users.mark_commands_seen(user.id, seen)  # and the messages that were not for it
+        self.users.mark_commands_seen(account.id, seen)  # and the messages that were not for it
         return len(commands)
 
     def _thread(self, slack, channel: str, parent: dict, seen: str, me: str, replies: set[str]) -> list[tuple]:
@@ -307,7 +309,7 @@ class SlackCommands:
             raise UserError(f"{e}.") from None
         ready = self._ready(user)
         if not (found and ready):
-            raise UserError("Name the issues, and join a project with a code host and an AI account first.")
+            raise UserError("Name the issues, and set up a project with a code host and an AI account first.")
         return _lines([self._move_one(user, ready, key, status) for key in found[:MAX_MOVES]])
 
     def _move_one(self, user: User, ready: list, key: str, status: str) -> str:
@@ -315,7 +317,7 @@ class SlackCommands:
         if not project:
             return f"{key} is not in one of your projects."
         actor = user.actor(project.id)
-        jira = jira_client(self.oauth, self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
+        jira = jira_client(self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
         try:
             fields = jira.get_issue(key)["fields"]
         except HTTPError:
@@ -365,7 +367,7 @@ class SlackCommands:
         text = _plain(message.command.text)
         ready = self._ready(user)
         if not ready:
-            raise UserError("Connect a code host and an AI account, and join a project, first.")
+            raise UserError("Connect a code host and an AI account, and add a project, first.")
         prefixes = frozenset(k for p in ready for k in p.jira_projects)
         keys, prs = _names(text)  # what may be acted on: only keys written whole, as MAR-10
         project = next((p for p in ready if keys and p.handles(keys[0])), ready[0])
@@ -457,7 +459,7 @@ class SlackCommands:
             lines.extend(f"- {i['key']}: {_clip(str((i.get('fields') or {}).get('summary') or ''), 100)} "
                          f"({((i.get('fields') or {}).get('status') or {}).get('name')})" for i in found)
 
-        asks = [lambda p=p: issues(p, jira_client(self.oauth, self.users, user.subscriptions[p.id].jira_account_id, p.cloud_id))
+        asks = [lambda p=p: issues(p, jira_client(self.users, user.subscriptions[p.id].jira_account_id, p.cloud_id))
                 for p in ready]
         problems = [p for p in run_all([lambda a=a: self._tried(a) for a in asks]) if p]
         return ["Issues assigned to the developer that are not done, from Jira now:", *(lines[:MAX_ASSIGNED] or ["- none"]),
@@ -499,7 +501,7 @@ class SlackCommands:
         done = set()
         for project in ready:
             sub = user.subscriptions[project.id]
-            asks.append(lambda p=project, s=sub: issues(p, jira_client(self.oauth, self.users, s.jira_account_id, p.cloud_id)))
+            asks.append(lambda p=project, s=sub: issues(p, jira_client(self.users, s.jira_account_id, p.cloud_id)))
             actor = user.actor(project.id)
             for repo in project.repos:
                 if (actor.github.id, repo.github.lower()) not in done:
@@ -556,7 +558,7 @@ class SlackCommands:
         if not project:
             return f"Jira issue {key}: not in one of the developer's projects."
         try:
-            jira = jira_client(self.oauth, self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
+            jira = jira_client(self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
             fields = jira.get_issue(key)["fields"]
         except (HTTPError, JiraAccessLost) as e:
             return f"Jira issue {key}: could not be read ({_clip(str(e), 100)})."

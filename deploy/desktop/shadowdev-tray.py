@@ -17,8 +17,8 @@ It runs with the system's Python, using PyGObject (Gio, GdkPixbuf) and libdbusme
 ShadowDev's .venv, and the server never imports it. On GNOME the icon needs the AppIndicator extension,
 which Ubuntu turns on by default. The server is started and stopped as `make upd` and `make down` do,
 or through systemd when `make service` installed it. Whether it runs is asked of its /health, so a
-server started in a terminal (`make up`, `make dev`) shows as running too. It never reads .env: the
-addresses come from `python -m shadowdev addresses`."""
+server started in a terminal (`make up`, `make dev`) shows as running too. The
+addresses come from `python -m shadowdev addresses`, the link that opens the page from `open --print`."""
 import json
 import os
 import shutil
@@ -112,28 +112,10 @@ def control(action: str) -> tuple[bool, str]:
     return done.returncode == 0, said[-1] if said else ""
 
 
-def settings_ready() -> tuple[bool, str]:
-    """The .deb's first start: `shadowdev init` writes ~/.config/shadowdev/.env with a new key, opened here to be
-    filled in. (there were settings already, what to do)."""
-    try:
-        out = subprocess.run([*SERVER, "init"], capture_output=True, text=True, timeout=30, check=True).stdout
-        made = json.loads(out)
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
-        return False, f"shadowdev init failed: {error}"
-    if not made.get("created"):
-        return True, ""
-    subprocess.Popen(["xdg-open", str(made["env"])], start_new_session=True)
-    return False, f"fill in {made['env']} (INSTALL.md, step 2), then open ShadowDev again"
-
-
 def ensure_running(local: str) -> tuple[bool, str]:
     """Start the server unless it answers already, and wait until it does. (it answers, why not)."""
     if running(local):
         return True, ""
-    if not CHECKOUT:
-        ready, why = settings_ready()
-        if not ready:
-            return False, why
     notify("Starting ShadowDev…")
     ok, said = control("start")
     deadline = time.monotonic() + START_SECONDS
@@ -149,6 +131,15 @@ def start_or_stop(action: str, where: dict[str, str]) -> tuple[bool, str]:
     return ensure_running(where["local"]) if action == "start" else control(action)
 
 
+def page_link() -> str:
+    """The page with a link that signs the browser in, once. "" when it can't be made."""
+    try:
+        return subprocess.run([*SERVER, "open", "--print"], cwd=ROOT, capture_output=True, text=True, timeout=30,
+                              check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def open_page(where: dict[str, str]) -> None:
     """Start the server if it isn't running, then open its page: in its own app window when a
     Chromium-based browser is installed, else in the default browser."""
@@ -156,8 +147,9 @@ def open_page(where: dict[str, str]) -> None:
     if not up:
         notify("ShadowDev could not start", why)
         return
+    page = page_link() or where["page"]
     browser = next((b for b in BROWSERS if shutil.which(b)), None)
-    command = [browser, f"--app={where['page']}"] if browser else ["xdg-open", where["page"]]
+    command = [browser, f"--app={page}"] if browser else ["xdg-open", page]
     subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
@@ -306,7 +298,7 @@ def tray() -> None:
             show()
 
         def work() -> None:
-            where.update(addresses())  # .env may have been written or changed since the icon started
+            where.update(addresses())  # its settings may have changed since the icon started
             open_page(where)
             GLib.idle_add(opened)
 

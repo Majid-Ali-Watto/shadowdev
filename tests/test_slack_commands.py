@@ -85,7 +85,7 @@ class MoveParseTest(unittest.TestCase):
 
 class SlackCommandsTest(unittest.TestCase):
     def setUp(self):
-        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock(), mock.Mock())
+        self.app = build_app(make_cfg(Path(tempfile.mkdtemp())), mock.Mock())
         users, projects = self.app.users, self.app.projects
         self.me = add_developer(users, ME)
         pid = projects.save(Project(0, "marketplace", self.me, OFFICE.cloud_id, OFFICE.url, frozenset({"MAR"}), None,
@@ -121,7 +121,7 @@ class SlackCommandsTest(unittest.TestCase):
         self.poll(NOW)  # the first look: only what is said from now on counts
 
     def new_reader(self):
-        return slack_commands.SlackCommands(self.app.cfg, self.app.users, self.app.projects, mock.Mock(), self.app.reviews,
+        return slack_commands.SlackCommands(self.app.cfg, self.app.users, self.app.projects, self.app.reviews,
                                             self.app.runs, self.run_service, self.app.command_log)
 
     def poll(self, now):
@@ -552,9 +552,9 @@ class SlackCommandsTest(unittest.TestCase):
     def test_saving_the_slack_token_again_starts_reading_afresh(self):
         self.say("shadowdev work on MAR-10")
         self.poll(NOW + 120)
-        self.assertNotEqual(self.app.users.commands_seen(self.me), "")
+        self.assertNotEqual(self.app.users.commands_seen(self.app.users.get(self.me).slacks[0].id), "")
         self.app.users.save_slack(self.me, "xoxp-new", MY_SLACK, "acme")
-        self.assertEqual(self.app.users.commands_seen(self.me), "")
+        self.assertEqual(self.app.users.commands_seen(self.app.users.get(self.me).slacks[0].id), "")
 
     def test_the_switch_is_in_the_settings_form_and_off_by_default(self):
         form = {name: str(low) for name, (low, _) in {**limits.MINUTES, **limits.COUNTS}.items()}
@@ -696,7 +696,7 @@ class SlackCommandsTest(unittest.TestCase):
         self.app.users.subscriptions.unsubscribe(self.me, self.market.id)
         self.say("shadowdev how are things?")
         self.poll(NOW + 120)
-        self.assertEqual(self.replies()[0][0], "Connect a code host and an AI account, and join a project, first.")
+        self.assertEqual(self.replies()[0][0], "Connect a code host and an AI account, and add a project, first.")
         self.assistant.route.assert_not_called()
 
     def test_at_most_ten_messages_are_answered_at_a_time_and_the_rest_next_time(self):

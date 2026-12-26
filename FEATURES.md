@@ -1,7 +1,7 @@
 # ShadowDev at a glance
 
 ShadowDev works on the Jira issues assigned to you, **as you**. It fixes them, tests the change, and
-opens the PR. Details: [User guide](docs/USER-GUIDE.md), [Admin](docs/ADMIN.md), [Safety](docs/SAFETY.md). First run: [INSTALL.md](INSTALL.md).
+opens the PR, from your own computer. Details: [User guide](docs/USER-GUIDE.md), [Admin](docs/ADMIN.md), [Safety](docs/SAFETY.md). First run: [INSTALL.md](INSTALL.md).
 
 ## What it does
 
@@ -28,7 +28,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    W[Jira webhook] --> Q[Queue<br/><small>fair between developers,<br/>by project and Jira priority</small>]
+    W[Jira webhook] --> Q[Queue<br/><small>by project and Jira priority</small>]
     P[Polling<br/><small>every 15 min</small>] --> Q
     R[Run issues now] --> Q
     Q --> X[Run<br/><small>with that project's accounts</small>]
@@ -89,30 +89,31 @@ flowchart LR
 - **How PRs did.** Merged, merged as opened, and the fixes they took; by project and by model.
 - **Recent runs.** Live progress, logs, time and cost; search, filter, delete.
 - **Live logs.** Your runs' log lines as they happen, like a terminal.
-- **Asks first.** Deleting, stopping, saving changes and signing out are confirmed in a dialog.
+- **Asks first.** Deleting, stopping and saving changes are confirmed in a dialog.
 - **Tell me.** Decisions, missing ticket fields and failed runs by Slack, Mattermost, Teams, Discord, Google Chat, email, or only on the page.
 - **On your desktop.** A notification when a run is done, failed or asks you (Linux).
-- **Activity.** Every sign-in and change to your accounts and projects, searchable, with filters by type and time, a page at a time.
+- **Activity.** Every change to your accounts and projects, searchable, with filters by type and time, a page at a time.
 
 ## Accounts and limits
 
-- **Many accounts.** Office and personal Jira, code hosts and AI; each project picks its own.
-- **Your code host.** GitHub, GitLab, Bitbucket, Azure DevOps, Gitea and Forgejo, on the internet or your team's own.
-- **Your issue tracker.** Jira, or the issues of GitHub, GitLab, Gitea, Linear or Azure Boards: sign in with it.
+- **Many accounts.** Office and personal Jira, code hosts, AI and chats; each project picks its own, and projects can share them.
+- **Your code host.** GitHub, GitLab, Bitbucket, Azure DevOps, Gitea and Forgejo, on the internet or your company's own.
+- **Your issue tracker.** Jira, or the issues of GitHub, GitLab, Gitea, Linear or Azure Boards: connected with a token.
 - **Your AI.** Claude, or OpenAI, Gemini, Grok, DeepSeek, Mistral, Groq, OpenRouter or a model on your own server.
 - **Usage limits.** Holds runs before a Claude limit cuts them off and resumes after the reset.
 - **Switch Claude.** Or carries on with your other Claude account, conversation included.
 - **Daily cap.** What each AI account may spend a day before new runs wait until midnight.
 - **Refused tokens.** A token a platform keeps refusing is set aside and you are told; GitHub expiry is warned a week ahead.
-- **Shared projects.** Add one by pasting repo URLs and Jira keys; teammates join with their own accounts.
+- **Many projects.** Add one by pasting repo URLs and Jira keys, and choose the accounts it runs with.
 - **Your AI client.** Ask Claude Code or another MCP client what ShadowDev is doing on an issue: status, stage, PR links, the last message. The run log stays in the web page. Read only, with a token of your own that you can replace or revoke.
 
-## For the admin
+## Running it
 
-- **One server, whole team.** Linux directly, or Docker on macOS, Windows and Linux.
+- **Yours alone.** Runs on Linux directly, or in Docker on macOS, Windows and Linux; no account, no password, no settings file.
+- **The Server tab.** Your own code hosts, AI models, email and the sandbox's limits, on the page, stored encrypted.
 - **Dry run.** The real pipeline on a made-up issue; nothing sent to Jira or GitHub.
-- **Backups and keys.** `make backup`, and key rotation without anyone reconnecting.
-- **Monitoring.** `/metrics` for run counts, cost and queue, also as a Metrics tab for the admins (with the Slack command counts); `audit` writes who ran what, as CSV or JSON.
+- **Backups and keys.** `make backup`, and a new encryption key without connecting accounts again.
+- **Monitoring.** A Metrics tab, and `/metrics` for run counts, cost and queue; `audit` writes what ran, as CSV or JSON.
 - **Graceful restarts.** Runs in progress finish; queued ones start again.
 
 ## Safe by design
@@ -133,6 +134,7 @@ flowchart LR
 - **No code kept.** Clones and Claude's transcript are deleted when a run ends.
 - **Your issues only.** Assigned to you, checked against Jira before each run.
 - **Encrypted tokens.** Never shown back, never in a URL or log.
+- **This computer only.** The page opens with a link that works once, and never through a public address.
 - **Tests can't cheat.** Setup and test commands may not change committed code; no new failures allowed.
 - **Nothing risky pushed.** A change never edits CI configuration, `CODEOWNERS` or git hooks, or carries a token or private key.
 - **Humans approve.** PRs still need your team's review; CI stays the judge of tests.

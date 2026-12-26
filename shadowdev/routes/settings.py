@@ -13,7 +13,7 @@ from ..models.user import User
 from ..repositories.mcp_tokens import DEFAULT_DAYS
 from ..services import metrics as run_metrics
 from ..services.errors import UserError
-from ..views.auth import login_page
+from ..views.auth import closed_page, people_page
 from ..views.home import NOTICES, home_page
 from ..views.overview import overview_panel
 from ..views.runs import run_results
@@ -26,7 +26,7 @@ BEAT_SECONDS = 15  # with no change for this long, it sends a comment
 MAX_STREAMS = 16  # of all developers at once
 MAX_LIVE_RUNS = 50  # runs one Live logs request may say it has seen; more are ignored
 MAX_STREAMS_EACH = 3  # of one developer (their open tabs): browsers allow 6 connections to a server
-PAGE_LIMIT = 120  # per client and minute: the page, which anyone gets (the login page) and every app swap loads
+PAGE_LIMIT = 120  # per client and minute: the page, which anyone gets (how to open it) and every app swap loads
 
 
 def render(req: Request, user: User, csrf: str, tab: str = "", error: str = "", notice: str = "", status: int = 200,
@@ -34,20 +34,21 @@ def render(req: Request, user: User, csrf: str, tab: str = "", error: str = "", 
            command_filter: CommandFilter | None = None, mcp_token: str = "") -> None:
     nonce = secrets.token_urlsafe(16)
     projects = req.app.project_service.visible(user)
-    hooks = {p.id: req.app.project_service.webhook_secret(user, p) for p in projects if p.owner_id == user.id}
+    hooks = {p.id: req.app.project_service.webhook_secret(user, p) for p in projects}
     activity = req.app.users.activity(user.id, _activity_filter(req))
     page = home_page(req.app.cfg, user, projects, hooks, req.app.runs.search(user.id, run_filter or RunFilter()), csrf, nonce,
                      theme=req.theme(), tab=tab, error=error, notice=notice, answering=answering,
                      claude_usage=req.app.accounts.claude_usage(user), activity=activity,
-                     overview=req.app.overview.of(user), metrics=metrics_of(req, user),
+                     overview=req.app.overview.of(user), metrics=run_metrics.read(req.app.runs, req.app.queue, req.app.command_log),
                      commands=req.app.command_log.search(user.id, command_filter or CommandFilter()),
-                     mcp_token=mcp_token, mcp_created=req.app.mcp.created(user.id), mcp_expires=req.app.mcp.expires(user.id))
+                     mcp_token=mcp_token, mcp_created=req.app.mcp.created(user.id), mcp_expires=req.app.mcp.expires(user.id),
+                     server=req.app.server_settings.shown())
     req.html(page, nonce, status=status, cookies=cookies)
 
 
-def metrics_of(req: Request, user: User):
-    """The server's metrics for an admin (cfg.admin_emails), None for anyone else: it is not in their page."""
-    return run_metrics.read(req.app.runs, req.app.queue, req.app.command_log) if user.is_admin(req.app.cfg.admin_emails) else None
+def show_people(req: Request, csrf: str, error: str = "") -> None:
+    nonce = secrets.token_urlsafe(16)
+    req.html(people_page(req.app.people.undecided(), csrf, nonce, req.theme(), error), nonce, status=400 if error else 200)
 
 
 def show(req: Request) -> None:
@@ -55,7 +56,9 @@ def show(req: Request) -> None:
     user = req.app.users.get(session[1]) if session else None
     if not user:
         nonce = secrets.token_urlsafe(16)
-        return req.html(login_page(req.app.cfg.public_url, nonce, req.theme(), jira=bool(req.app.cfg.jira_sites)), nonce)
+        return req.html(closed_page(nonce, req.theme()), nonce)
+    if req.app.people.undecided():
+        return show_people(req, session[2])
     tab, notice = NOTICES.get(req.arg("ok"), ("", ""))
     # ?answer=<run>: the form filled in to answer the questions that run asked (only the developer's own).
     run_id = parse_id(req.arg("answer"))
@@ -213,12 +216,16 @@ def delete_account(req: Request, post: FormPost) -> None:
 
 
 ROUTES = {
-    ("GET", "/"): Route(show, anonymous=True, limit=PAGE_LIMIT),  # the login page, to anyone
+    ("GET", "/"): Route(show, anonymous=True, limit=PAGE_LIMIT),  # how to open it, to anyone
     ("GET", "/runs"): Route(runs),
     ("GET", "/overview"): Route(overview),
     ("GET", "/logs/live"): Route(live_logs),
     ("GET", "/runs/log"): Route(run_log),
     ("GET", "/runs/events"): Route(run_events),
+    ("POST", "/jira"): Route(action("jira", lambda req, p: req.app.accounts.connect_tracker(
+        p.user, p.form.get("tracker", ""), p.form.get("tracker_site", ""), p.form.get("tracker_token", ""),
+        p.form.get("tracker_email", "")))),
+    ("POST", "/server"): Route(action("server", lambda req, p: req.app.server_settings.save(p.user, p.form))),
     ("POST", "/jira/remove"): Route(action("jira-removed", lambda req, p: req.app.accounts.remove_jira(
         p.user, id_text(p.form.get("jira_account_id", ""))))),
     ("POST", "/github"): Route(action("github", lambda req, p: req.app.accounts.connect_github(
@@ -240,7 +247,8 @@ ROUTES = {
         p.user, p.form.get("mattermost_token", ""), p.form.get("mattermost_host", "")))),
     ("POST", "/chat"): Route(action("chat", lambda req, p: req.app.accounts.connect_chat(p.user, p.form.get("chat_webhook", "")))),
     ("POST", "/chat/remove"): Route(action("chat-removed", lambda req, p: req.app.accounts.remove_chat(p.user))),
-    ("POST", "/slack/remove"): Route(action("slack-removed", lambda req, p: req.app.accounts.remove_slack(p.user))),
+    ("POST", "/slack/remove"): Route(action("slack-removed", lambda req, p: req.app.accounts.remove_slack(
+        p.user, id_text(p.form.get("slack_account_id", ""))))),
     ("POST", "/run"): Route(action("queued", lambda req, p: req.app.run_service.request(
         p.user, p.form.get("issue_keys", ""), together=p.form.get("grouping") == "together",
         project_id=id_text(p.form.get("project_id", "")), note=p.form.get("note", ""), repos=p.lists.get("repos", []),

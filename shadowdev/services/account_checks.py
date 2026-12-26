@@ -69,10 +69,11 @@ def refused_reason(cfg: Config, actor: Actor, error: Exception | str) -> str:
 
 def tell(cfg: Config, user: User, actors: list[Actor], subject: str, text: str, refused: str = "") -> None:
     """Tell the developer in Slack (without it: their chat webhook) once, and once per email address, the ways the
-    projects of `actors` chose for failed runs. `refused` ("slack", "chat"): that is what refused, so it is the other
-    one, or email instead. Not fatal: their page says the same."""
+    projects of `actors` chose for failed runs. `refused` ("slack", "chat"): that is what refused, so it is another
+    one that works, or email instead. Not fatal: their page says the same."""
     ways = {way for a in actors for way in ("slack", "email") if a.settings.tells("failures", way)}
-    slack, chat = user.slack if refused != "slack" else None, user.chat if refused != "chat" else None
+    working = [a.slack for a in actors if a.slack and not a.slack.lost] + [s for s in user.slacks if not s.lost]
+    slack, chat = next(iter(working), None), user.chat if refused != "chat" else None
     if refused in ("slack", "chat") and "slack" in ways and not (slack or chat):
         ways = {"email"}
     if "slack" in ways and (slack or chat):
@@ -109,8 +110,7 @@ class AccountGuard:
             found.update({jira_credential(a.id): (user, "jira", a) for a in user.jira_accounts})
             found.update({key(a.token): (user, "github", a) for a in user.github_accounts})
             found.update({key(a.credential): (user, "claude", a) for a in user.claude_accounts})
-            if user.slack:
-                found[key(user.slack.token)] = (user, "slack", user.slack)
+            found.update({key(a.token): (user, "slack", a) for a in user.slacks})
             if user.chat:
                 found[key(user.chat.url)] = (user, "chat", user.chat)
         return found
@@ -126,12 +126,13 @@ class AccountGuard:
             return
         user, kind, account = found
         platform = account.where
-        self.users.mark_lost(kind, user.id if kind in ("slack", "chat") else account.id)
+        self.users.mark_lost(kind, user.id if kind == "chat" else account.id)
         # `detail`: what the activity list says it was, never Jira account data
         if kind == "jira":
             name, detail, uses = f"your {platform} access ({account.display_name})", "", lambda s: s.jira_account_id == account.id
         elif kind == "slack":
-            name, detail, uses = f"your {platform} token ({account.team})", account.team, lambda s: True
+            name, detail = f"your {platform} token ({account.team})", account.team
+            uses = lambda s: getattr(user.slack_of(s), "id", 0) == account.id
         elif kind == "chat":
             name, detail, uses = f"your {platform} webhook", "", lambda s: True
         else:
@@ -139,10 +140,11 @@ class AccountGuard:
             uses = (lambda s: s.github_account_id == account.id) if kind == "github" else (lambda s: s.claude_account_id == account.id)
         fix = "connect it again" if kind == "jira" else "save a new one"
         self.users.record(user.id, f"{platform} kept refusing a token: it is not used until saved again", detail)
+        user = self.users.get(user.id) or user  # with what is lost now marked as lost
         actors = [a for p, s in user.subscriptions.items() if uses(s) and (a := user.actor(p))]
         tell(self.cfg, user, actors, f"{platform} stopped accepting {name}",
              f"{platform} kept refusing {name}: it expired or was revoked. ShadowDev stopped using it, so what needs it "
-             f"waits until you {fix} under Accounts: {self.cfg.public_url}/?tab=accounts", refused=kind)
+             f"waits until you {fix} under Accounts: {self.cfg.local_url}/?tab=accounts", refused=kind)
 
 
 class AccountChecker:
@@ -188,5 +190,5 @@ class AccountChecker:
             actors = [a for p, s in user.subscriptions.items() if s.github_account_id == account.id and (a := user.actor(p))]
             tell(self.cfg, user, actors, f"Your {account.where} token {account.label} expires {when}",
                  f"Your {account.where} token {account.label} (@{account.login}) expires {when}. Save a new one before "
-                 f"then, so runs keep working: {self.cfg.public_url}/?tab=accounts")
+                 f"then, so runs keep working: {self.cfg.local_url}/?tab=accounts")
             self.users.mark_github_warned(account.id, expires)
