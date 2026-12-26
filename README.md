@@ -16,6 +16,7 @@ flowchart LR
 | You want to | Read |
 |---|---|
 | know what it does, in two minutes | [FEATURES.md](FEATURES.md) |
+| see how it works, as flow diagrams | [docs/FLOW.md](docs/FLOW.md) |
 | run it for the first time (Linux, macOS, Windows) | [INSTALL.md](INSTALL.md) |
 | use it: accounts, projects, runs, switches, Slack reviews | [docs/USER-GUIDE.md](docs/USER-GUIDE.md) |
 | look after it: the Server tab, webhooks, backups, the key | [docs/ADMIN.md](docs/ADMIN.md) |
