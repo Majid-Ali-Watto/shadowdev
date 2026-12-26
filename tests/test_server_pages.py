@@ -151,7 +151,14 @@ class OverviewTest(unittest.TestCase):
 class PagesWebTest(WebTest):
     """The pages themselves: themes, origins, bad requests, rate limits, health, Features and Overview."""
 
+    def freeze_the_limiter(self) -> None:
+        # Counts start again with each clock minute, which could begin in the middle of a test.
+        patcher = mock.patch.object(ratelimit, "time", mock.Mock(time=lambda: 120.0))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_health_and_the_login_page_are_rate_limited(self):
+        self.freeze_the_limiter()
         for _ in range(60):
             self.assertEqual(self.request("GET", "/health")[0], 200)
         self.assertEqual(self.request("GET", "/health")[0], 429)
@@ -360,6 +367,7 @@ class PagesWebTest(WebTest):
         self.assertIn("No commands match", panel("&cq=%25"))  # % is text, not a wildcard
 
     def test_sign_in_and_webhook_are_rate_limited_per_client(self):
+        self.freeze_the_limiter()
         for _ in range(30):
             self.assertEqual(self.request("GET", "/login/jira")[0], 303)
         status, _, body = self.request("GET", "/login/jira")
