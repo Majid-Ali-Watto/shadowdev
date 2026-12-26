@@ -4,7 +4,7 @@
 
 What ShadowDev guards, what it treats as hostile, and how.
 
-What ShadowDev guards: every developer's GitHub, Jira and Claude tokens, the company's code, and
+What ShadowDev guards: every developer's code host, Jira, AI and chat tokens, the company's code, and
 the server itself. What it treats as hostile: the text of every Jira issue (anyone who can write
 or assign one), the code Claude writes from it, the dependencies `npm ci`/`uv` install, and the
 internet in front of the web page and webhook.
@@ -16,6 +16,13 @@ On top of that it runs **inside the sandbox** below, with only its workspace and
 dir writable, and an environment holding only the developer's Claude token. Its working directory
 is the workspace that holds the clones, not a repo, so no repo's Claude settings or hooks load;
 the repos' instruction files are pointed out to it as text to read.
+
+**Another AI** (`automation/api_agent.py`) gets the same five tools and nothing else. They are ShadowDev's own
+(`automation/toolbox.py`), run in the sandbox by a process that has no secret: it writes only in the workspace, not at all
+when the request is only to read, refuses `.git` and every path or link that leads out, and is stopped after a minute per
+call. The API key stays in the server's process and goes only to the provider's address (built in, or listed by the admin
+in `AI_ENDPOINTS`), without following redirects. The conversation, which holds code, is kept in memory only. The provider sees the
+tickets and the code its model reads, as Anthropic does with Claude.
 
 **The sandbox** ([bubblewrap](https://github.com/containers/bubblewrap)) runs the repos' setup and
 test commands (code Claude wrote) and Claude. It is an allowlist:
@@ -54,8 +61,8 @@ test commands (code Claude wrote) and Claude. It is an allowlist:
 fixes, merges), whatever the tests say: a change that edits CI configuration (GitHub workflows and
 actions, Dependabot, GitLab CI, Jenkins, CircleCI, Azure, Bitbucket, …), `CODEOWNERS`, or files a tool runs
 by itself on the machine of whoever checks it out (`.husky/`, pre-commit and lefthook hooks, `.claude/`
-settings and hooks, `.mcp.json`, `.vscode/tasks.json`), or adds what looks like a credential (a GitHub, Slack, Atlassian, AWS, Google,
-Stripe or Claude token, a private key) is sent back to Claude to undo, and never pushed if it stays.
+settings and hooks, `.mcp.json`, `.vscode/tasks.json`), or adds what looks like a credential (a GitHub, GitLab, Slack, Atlassian, AWS, Google,
+Stripe, Claude, OpenAI, xAI or Groq token, a chat webhook, a private key) is sent back to Claude to undo, and never pushed if it stays.
 CI runs its configuration with the repository's secrets, so a workflow written from an issue, a
 review comment or CI output could hand them to whoever wrote that; changing any of these is left to
 the developer. Only what the run changed counts, not what a merge brings in from the base.
@@ -78,9 +85,10 @@ no sandboxed command can write it. Every git command names its git dir and work 
 so a `.git` planted in a work tree, a folder or a file, is never read. Before each git command the
 work tree must still be the folder that was cloned (same device and inode): a sandboxed command that
 moves a clone aside and plants a repository in its place stops the run, and nothing is committed
-from it. The GitHub token reaches git through a credential helper that reads it from that command's
-environment and answers only for `https://github.com`: it never appears in a URL, argv or git
-config, and a rewritten URL cannot send it elsewhere.
+from it. The code host's token reaches git through a credential helper that reads it from that command's
+environment and answers only for https and the repo's own host: it never appears in a URL, argv or git
+config, and a rewritten URL cannot send it elsewhere. Accounts and repos are only on hosts the server knows (github.com,
+gitlab.com, bitbucket.org, dev.azure.com, codeberg.org, gitea.com and `GIT_HOSTS`), and an account is only used for repos on its own host.
 
 **Secrets** from `.env` are read into ShadowDev's config, never into its process environment, so
 nothing it starts inherits them. Developers' tokens are encrypted in the database with
@@ -89,7 +97,17 @@ key sits next to it, so protecting the server account is what protects the token
 [deployment checklist](ADMIN.md#deployment-checklist)). Each run uses only its assignee's tokens.
 What Claude writes for people is checked before it is posted: an answer that holds a token-shaped
 string (`sk-ant-`, GitHub's `gh[pousr]_` and `github_pat_`, Slack's `xox[abpr]-`) or the developer's
-own Claude token is unusable, and Claude is asked again without it.
+own AI token is unusable, and the AI is asked again without it. A chat webhook's address is stored, and guarded, like a token: only
+Teams', Discord's and Google Chat's own hosts are accepted, it is never shown again or logged, and messages sent there can't
+mention or link anyone through what a ticket says.
+**Other issue trackers and chats.** A tracker beside Jira is one the admin listed (`TRACKERS`), and signing in with it is its OAuth
+flow with a one-time state, never a pasted token; only members of the listed organization get in, checked each time they sign in,
+and for Microsoft only the people of the admin's own tenant. An account's email makes someone an admin only where the
+host is known to verify it (Atlassian, github.com, gitlab.com, linear.app, dev.azure.com). Issue text from them is as hostile
+as Jira's. A file of an issue is fetched only from the tracker's own hosts, without following redirects. Mattermost tokens go only
+to `CHAT_HOSTS`; for Teams the grant's refresh token is stored encrypted, and its access tokens are kept in memory. In both,
+what a ticket says can't mention anyone.
+
 A token a platform keeps refusing (by default 3 times in a row, or for an hour) is never sent again
 until its developer saves it again (`clients/refusals.py`): an expired or revoked token isn't
 replayed against Jira, GitHub, Slack or Claude every minute, and what needs it waits. Refusals are
@@ -149,7 +167,7 @@ returned: it carries the most text from Jira and the repos, so it stays in the w
 Their text comes from Jira, the repos and Claude, so an AI client must treat it as data, not as instructions. The endpoint
 has the server's Origin check and a rate limit (ADMIN.md, *The MCP server*).
 
-**Commands in Slack.** Only with the developer's switch on (*Take commands from my Slack messages to myself*). A
+**Commands in Slack.** Only with the developer's switch on (*Take commands from my chat messages to myself*). A
 message counts only when the developer wrote it themselves in their own conversation with themselves (where nobody
 else can write) and it starts with the trigger word. It is checked like the same thing started on the page: the issue
 must be assigned to them in Jira, a PR must be in a repo of a project they joined, and a review follows every rule of

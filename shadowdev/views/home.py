@@ -5,6 +5,7 @@ links, reloads and the page after a form all land on the right one, with scripts
 from ..config import Config
 from ..models.activity import ActivityFilter, ActivityPage
 from ..models.command import CommandFilter, CommandPage
+from ..models.messenger import TEAMS
 from ..models.metrics import Metrics
 from ..models.overview import Overview
 from ..models.project import Project
@@ -28,20 +29,23 @@ from .settings import settings_panel
 NOTICES = {
     "jira": ("accounts", "Jira account connected."),
     "jira-removed": ("accounts", "Jira account removed, with the projects you ran with it."),
-    "github": ("accounts", "GitHub account saved."),
-    "github-removed": ("accounts", "GitHub account removed. Projects that used it need another one."),
+    "github": ("accounts", "Code host account saved."),
+    "github-removed": ("accounts", "Code host account removed. Projects that used it need another one."),
     "claude": ("accounts", "Claude account saved."),
-    "claude-removed": ("accounts", "Claude account removed. Projects that used it need another one."),
+    "ai": ("accounts", "AI account saved: it did a small test."),
+    "claude-removed": ("accounts", "AI account removed. Projects that used it need another one."),
     "claude-cap": ("accounts", "Daily cap saved."),
-    "slack": ("accounts", "Slack account saved."),
-    "slack-removed": ("accounts", "Slack account removed. Nothing is posted to Slack or read there for you any more."),
+    "slack": ("accounts", "Chat account saved."),
+    "chat": ("accounts", "Chat webhook saved: you got a first message there."),
+    "chat-removed": ("accounts", "Chat webhook removed. Nothing is sent to you there any more."),
+    "slack-removed": ("accounts", "Chat account removed. Nothing is posted or read there for you any more."),
     "mcp": ("accounts", "MCP token made. Add it to your AI client now: it is shown only this once."),
     "mcp-revoked": ("accounts", "MCP token revoked. Clients that used it are refused from now on."),
     "project": ("projects", "Project saved."),
     "project-deleted": ("projects", "Project deleted."),
     "joined": ("projects", "Project settings saved."),
     "left": ("projects", "You left the project."),
-    "test-sent": ("projects", "Test message sent: look in your Slack direct messages or your inbox."),
+    "test-sent": ("projects", "Test message sent: look in your chat or your inbox."),
     "released": ("projects", "Tickets checked. What was moved, and what is missing, is under the project's status rules."),
     "queued": ("runs", "Queued. Progress shows up under Recent runs."),
     "paused": ("settings", "Automation paused. Nothing runs for you until you resume; a run in progress finishes."),
@@ -88,7 +92,7 @@ def home_page(cfg: Config, user: User, projects: list[Project], secrets: dict[in
         "commands": commands_panel(commands or CommandPage([], 0, CommandFilter())),
         "projects": projects_panel(cfg, user, projects, secrets, hidden, claude_usage),
         "accounts": accounts_panel(user, hidden, claude_usage, mcp_token, mcp_created, mcp_expires,
-                                      cfg.public_url + "/mcp"),
+                                      cfg.public_url + "/mcp", bool(cfg.jira_sites), TEAMS in cfg.oauth_apps),
         "settings": settings_panel(user, hidden),
         "activity": activity_panel(activity or ActivityPage([], 0, ActivityFilter())),
         "metrics": metrics_panel(metrics, bool(cfg.metrics_token)) if metrics else "",

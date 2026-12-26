@@ -55,7 +55,7 @@ def show(req: Request) -> None:
     user = req.app.users.get(session[1]) if session else None
     if not user:
         nonce = secrets.token_urlsafe(16)
-        return req.html(login_page(req.app.cfg.public_url, nonce, req.theme()), nonce)
+        return req.html(login_page(req.app.cfg.public_url, nonce, req.theme(), jira=bool(req.app.cfg.jira_sites)), nonce)
     tab, notice = NOTICES.get(req.arg("ok"), ("", ""))
     # ?answer=<run>: the form filled in to answer the questions that run asked (only the developer's own).
     run_id = parse_id(req.arg("answer"))
@@ -222,17 +222,24 @@ ROUTES = {
     ("POST", "/jira/remove"): Route(action("jira-removed", lambda req, p: req.app.accounts.remove_jira(
         p.user, id_text(p.form.get("jira_account_id", ""))))),
     ("POST", "/github"): Route(action("github", lambda req, p: req.app.accounts.connect_github(
-        p.user, p.form.get("github_token", ""), p.form.get("github_label", "")))),
+        p.user, p.form.get("github_token", ""), p.form.get("github_label", ""), p.form.get("github_host", "")))),
     ("POST", "/github/remove"): Route(action("github-removed", lambda req, p: req.app.accounts.remove_github(
         p.user, id_text(p.form.get("github_account_id", ""))))),
     ("POST", "/claude"): Route(action("claude", lambda req, p: req.app.accounts.connect_claude(
         p.user, p.form.get("claude_token", ""), p.form.get("claude_label", "")))),
+    ("POST", "/ai"): Route(action("ai", lambda req, p: req.app.accounts.connect_ai(
+        p.user, p.form.get("ai_provider", ""), p.form.get("ai_token", ""), p.form.get("ai_label", ""),
+        {name: p.form.get(f"ai_{name}", "") for name in ("model", "small_model", "price_in", "price_out")}))),
     ("POST", "/claude/remove"): Route(action("claude-removed", lambda req, p: req.app.accounts.remove_claude(
         p.user, id_text(p.form.get("claude_account_id", ""))))),
     ("POST", "/claude/cap"): Route(action("claude-cap", lambda req, p: req.app.accounts.set_claude_cap(
         p.user, id_text(p.form.get("claude_account_id", "")), p.form.get("dollars", "")))),
     ("POST", "/slack"): Route(action("slack", lambda req, p: req.app.accounts.connect_slack(
         p.user, p.form.get("slack_token", "")))),
+    ("POST", "/slack/mattermost"): Route(action("slack", lambda req, p: req.app.accounts.connect_mattermost(
+        p.user, p.form.get("mattermost_token", ""), p.form.get("mattermost_host", "")))),
+    ("POST", "/chat"): Route(action("chat", lambda req, p: req.app.accounts.connect_chat(p.user, p.form.get("chat_webhook", "")))),
+    ("POST", "/chat/remove"): Route(action("chat-removed", lambda req, p: req.app.accounts.remove_chat(p.user))),
     ("POST", "/slack/remove"): Route(action("slack-removed", lambda req, p: req.app.accounts.remove_slack(p.user))),
     ("POST", "/run"): Route(action("queued", lambda req, p: req.app.run_service.request(
         p.user, p.form.get("issue_keys", ""), together=p.form.get("grouping") == "together",

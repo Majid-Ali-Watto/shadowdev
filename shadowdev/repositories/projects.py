@@ -1,5 +1,6 @@
 """Projects: their Jira site and project keys, repos, Jira workflow, and webhook secret."""
 import json
+import logging
 import secrets
 import sqlite3
 from contextlib import closing
@@ -7,6 +8,8 @@ from contextlib import closing
 from ..models.project import Project, Repo
 from ..models.release import rules_from_json, rules_to_json
 from .database import Database
+
+log = logging.getLogger("shadowdev")
 
 
 class Taken(Exception):
@@ -41,8 +44,15 @@ class ProjectRepository:
                         r["root_cause_field"], tuple(repos.get(r["id"], ())), tuple(json.loads(r["start_statuses"])),
                         tuple(json.loads(r["review_statuses"])), r["slack_channel"],
                         rules_from_json(r["status_rules"]), bool(r["uses_sprints"]), bool(r["uses_fix_versions"]),
-                        r["fix_version_pick"], tuple(json.loads(r["bug_types"])), tuple(json.loads(r["task_types"])))
+                        r["fix_version_pick"], tuple(json.loads(r["bug_types"])), tuple(json.loads(r["task_types"])), self._chat_webhook(r))
                 for r in rows]
+
+    def _chat_webhook(self, row: sqlite3.Row) -> str:
+        try:
+            return self.db.decrypt(row["chat_webhook"]) if row["chat_webhook"] else ""
+        except RuntimeError:  # another key: the project works without it (Database.decrypt)
+            log.warning("project %s: its chat webhook cannot be decrypted; save it again", row["id"])
+            return ""
 
     def get(self, project_id: int) -> Project | None:
         found = self._query("p.id = ?", (project_id,))
@@ -71,20 +81,21 @@ class ProjectRepository:
             values = (project.name, project.root_cause_field, json.dumps(project.start_statuses),
                       json.dumps(project.review_statuses), project.slack_channel, rules_to_json(project.status_rules),
                       int(project.uses_sprints), int(project.uses_fix_versions), project.fix_version_pick,
-                      json.dumps(project.bug_types), json.dumps(project.task_types))
+                      json.dumps(project.bug_types), json.dumps(project.task_types),
+                      self.db.encrypt(project.chat_webhook) if project.chat_webhook else None)
             try:
                 if project.id:
                     pid = project.id
                     conn.execute("UPDATE projects SET name = ?, root_cause_field = ?, start_statuses = ?, review_statuses = ?, "
                                  "slack_channel = ?, status_rules = ?, uses_sprints = ?, uses_fix_versions = ?, "
-                                 "fix_version_pick = ?, bug_types = ?, task_types = ? WHERE id = ?", (*values, pid))
+                                 "fix_version_pick = ?, bug_types = ?, task_types = ?, chat_webhook = ? WHERE id = ?", (*values, pid))
                     conn.execute("DELETE FROM project_keys WHERE project_id = ?", (pid,))
                     conn.execute("DELETE FROM repos WHERE project_id = ?", (pid,))
                 else:
                     pid = conn.execute(
                         "INSERT INTO projects (name, root_cause_field, start_statuses, review_statuses, slack_channel, status_rules, "
-                        "uses_sprints, uses_fix_versions, fix_version_pick, bug_types, task_types, "
-                        "cloud_id, owner_id, webhook_secret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "uses_sprints, uses_fix_versions, fix_version_pick, bug_types, task_types, chat_webhook, "
+                        "cloud_id, owner_id, webhook_secret) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (*values, project.cloud_id, project.owner_id, self.db.encrypt(secrets.token_urlsafe(32)))).lastrowid
                 conn.executemany("INSERT INTO project_keys VALUES (?, ?, ?)",
                                  [(pid, project.cloud_id, k) for k in sorted(project.jira_projects)])

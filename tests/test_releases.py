@@ -156,7 +156,7 @@ class ReleaseMoverTest(unittest.TestCase):
 
     def test_incomplete_tickets_stay_and_the_developer_is_told_in_slack(self):
         slack = mock.Mock()
-        patch = mock.patch.object(releases, "Slack", return_value=slack)
+        patch = mock.patch.object(releases, "messenger", return_value=slack)
         patch.start()
         self.addCleanup(patch.stop)
         self.found = [ticket("MAR-3"), ticket("MAR-4", "Task", fixVersions=[]), ticket("MAR-1", **{ROOT_CAUSE: "x"})]
@@ -194,7 +194,7 @@ class ReleaseMoverTest(unittest.TestCase):
 
     def test_incomplete_tickets_by_email_as_chosen(self):
         slack = mock.Mock()
-        for patch in (mock.patch.object(releases, "Slack", return_value=slack),
+        for patch in (mock.patch.object(releases, "messenger", return_value=slack),
                       mock.patch.object(pipeline, "send_mail")):
             patch.start()
             self.addCleanup(patch.stop)

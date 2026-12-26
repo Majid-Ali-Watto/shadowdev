@@ -27,9 +27,11 @@ import time
 from collections.abc import Callable
 
 from ..clients.github import GitHub
+from ..clients.messengers import messenger
 from ..clients.rest import HTTPError
-from ..clients.slack import Slack, link
+from ..clients.slack import link
 from ..config import Config
+from ..models.forge import pr_url
 from ..models.project import Project, Repo
 from ..models.user import Actor
 from . import gitops, guidance
@@ -54,7 +56,7 @@ from .prompts import (
 )
 from .timing import Timings
 from .verify import Checkout
-from .workspace import escalating, heal, model_name, run_folders
+from .workspace import escalating, heal, run_folders, shown_model
 
 log = logging.getLogger("shadowdev")
 
@@ -124,7 +126,7 @@ def address_review(repo: Repo, number: int, branch: str, slack: tuple[str, str] 
     are asked there to look again (outside the developer's working hours, handed to `later`, as by
     ask_for_review). Returns (status, message) like process_issues."""
     label = f"{repo.github}#{number}"
-    url = f"https://github.com/{repo.github}/pull/{number}"
+    url = pr_url(repo.github, number)
     timings = Timings(label)
     outcome = "failed"
     try:
@@ -196,7 +198,7 @@ def failed_checks(github: GitHub, owner_repo: str, sha: str) -> list[dict] | Non
         if r.get("conclusion") in FAILED_CHECKS:
             output = r.get("output") or {}
             failed.append({"name": r["name"], "url": r.get("html_url") or "",
-                           "job": r["id"] if (r.get("app") or {}).get("slug") == "github-actions" else None,
+                           "job": r["id"] if r.get("log") or (r.get("app") or {}).get("slug") == "github-actions" else None,
                            "text": "\n".join(str(output.get(k) or "") for k in ("title", "summary", "text")).strip()})
     for st in statuses:
         if st["state"] in FAILED_STATUSES:
@@ -220,7 +222,7 @@ def fix_ci(repo: Repo, number: int, branch: str, sha: str, project: Project, act
            cancel: CancelToken = NEVER, on_model=lambda models: None) -> tuple[str, str]:
     """The CI of the PR's head commit `sha` failed. Returns (status, message) like process_issues."""
     label = f"{repo.github}#{number}"
-    url = f"https://github.com/{repo.github}/pull/{number}"
+    url = pr_url(repo.github, number)
     timings = Timings(label)
     outcome = "skipped"
     try:
@@ -283,7 +285,7 @@ def fix_conflicts(repo: Repo, number: int, branch: str, project: Project, actor:
                   cancel: CancelToken = NEVER, on_model=lambda models: None) -> tuple[str, str]:
     """The PR conflicts with its base branch. Returns (status, message) like process_issues."""
     label = f"{repo.github}#{number}"
-    url = f"https://github.com/{repo.github}/pull/{number}"
+    url = pr_url(repo.github, number)
     timings = Timings(label)
     outcome = "skipped"
     try:
@@ -353,7 +355,7 @@ def review_pr(repo: Repo, number: int, thread: tuple[str, str], project: Project
             log.info("%s: outside working hours: not answering in the Slack thread", label)
             return
         try:
-            Slack(actor.slack.token).post(thread[0], text, thread[1])
+            messenger(actor.slack).post(thread[0], text, thread[1])
         except HTTPError as e:
             log.warning("%s: could not answer in Slack: %s", label, e)
 
@@ -400,7 +402,7 @@ def review_pr(repo: Repo, number: int, thread: tuple[str, str], project: Project
                 guides = guidance.find(base_clone, f"{guidance.COPY_DIR}/{repo.name}")
                 guidance.copy_into(guides, base_clone.path, workspace)
             claude = ClaudeSession(workspace, envs[0], label=label, cfg=cfg, cancel=cancel, spares=envs[1:])
-            on_model(model_name(None, None))
+            on_model(shown_model(claude))
             with timings.step("Claude review"):
                 result = ask_usable(claude, review_prompt(repo, pr, diff, threads, guides), READ_ONLY_TOOLS, REVIEW_SCHEMA,
                                     review_check, "review")

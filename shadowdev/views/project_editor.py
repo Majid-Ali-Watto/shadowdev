@@ -2,6 +2,7 @@
 from ..config import Config
 from ..models.project import BUG_TYPES, TASK_TYPES, Project
 from ..models.release import LABELS
+from ..models.tracker import is_jira
 from ..models.user import User
 from .components import alert, app_scripts, confirm, csrf_field, esc, options, page
 from .layout import page_head, shell, sidebar
@@ -18,10 +19,12 @@ def project_page(cfg: Config, user: User, form: dict, project: Project | None, s
     v = lambda k: esc(form.get(k) or "")
     # Ticked unless the form was sent (or is a saved project's) with the box unticked.
     on = lambda k: " checked" if "jira_options" not in form or form.get(k) == "on" else ""
+    jira = is_jira(project.cloud_id) if project else not any(not is_jira(c) for c in user.sites)  # all the sites to choose from
+    where = "Jira site" if jira else "Issue tracker"
     sites = [(cid, f"{s.name} ({s.url})") for cid, s in sorted(user.sites.items(), key=lambda i: i[1].name)]
-    site_field = (f'<label>Jira site <select name="cloud_id" required>{options(sites, form.get("cloud_id") or (sites[0][0] if len(sites) == 1 else None), "Choose…")}</select></label>'
-                  if not project else f'<label>Jira site <input value="{esc(user.sites[project.cloud_id].name)}" disabled></label>')
-    github = [(g.id, f"{g.label} (@{g.login})") for g in user.github_accounts]
+    site_field = (f'<label>{where} <select name="cloud_id" required>{options(sites, form.get("cloud_id") or (sites[0][0] if len(sites) == 1 else None), "Choose…")}</select></label>'
+                  if not project else f'<label>{where} <input value="{esc(user.sites[project.cloud_id].name)}" disabled></label>')
+    github = [(g.id, g.title) for g in user.github_accounts]
     chosen_text = str(form.get("github_account_id") or "")
     # ASCII digits only: isdigit() also accepts "²", which int() refuses.
     chosen = int(chosen_text) if chosen_text.isascii() and chosen_text.isdigit() else (
@@ -30,7 +33,7 @@ def project_page(cfg: Config, user: User, form: dict, project: Project | None, s
     title = f"Edit {project.name}" if project else "Add a project"
     head = page_head(title, (("Projects", "/?tab=projects"),), project.name if project else "New project",
                      "Only you can change it. Every member's runs use it, each with their own accounts." if project else
-                     "Paste its repos and Jira keys: ShadowDev checks them against GitHub and Jira, and you join it.")
+                     "Paste its repos and Jira keys: ShadowDev checks them against the code host and Jira, and you join it.")
     save_ask = confirm(f"Save changes to {project.name}?", "Every member's runs use them from their next start.", "Save",
                        danger=False) if project else ""
     content = f"""{head}
@@ -42,11 +45,12 @@ def project_page(cfg: Config, user: User, form: dict, project: Project | None, s
   <div class="grid">
     <label>Name <input name="name" value="{v('name')}" required maxlength="60" placeholder="e.g. marketplace"></label>
     {site_field}
-    <label>Jira projects <input name="jira_keys" value="{v('jira_keys')}" required placeholder="MAR, MARS" spellcheck="false"></label>
+    <label>{"Jira projects" if jira else "Its projects"} <input name="jira_keys" value="{v('jira_keys')}" required placeholder="{"MAR, MARS" if jira else "Jira: MAR, MARS · others: market-fe, web"}" spellcheck="false"></label>
   </div>
-  <label>Check the repos with GitHub account <select name="github_account_id" required>{options(github, chosen, "Choose…")}</select></label>
-  <p class="hint">Your Jira account must see these Jira projects, and this GitHub account must be able to push to
-    every repo. Only you can change the project later; members bring their own accounts.</p>
+  <label>Check the repos with code host account <select name="github_account_id" required>{options(github, chosen, "Choose…")}</select></label>
+  {"" if jira else TRACKER_HINT}
+  <p class="hint">Your {"Jira" if jira else "tracker"} account must see these {"Jira " if jira else ""}projects, and this account must be able to push to
+    every repo, all on its code host. Only you can change the project later; members bring their own accounts.</p>
 </section>
 <section class="card">
   <div class="card-head"><h3>Repos</h3><button type="button" class="secondary small" id="add-repo">Add another repo</button></div>
@@ -54,11 +58,16 @@ def project_page(cfg: Config, user: User, form: dict, project: Project | None, s
   <div id="repos">{repos}</div>
 </section>
 <section class="card">
-  <div class="card-head"><h3>Reviews in Slack</h3><span class="tag off">optional</span></div>
-  <label>Slack channel for reviews <span class="sub">The channel's ID</span>
+  <div class="card-head"><h3>Reviews in your team's chat</h3><span class="tag off">optional</span></div>
+  <label>Slack, Mattermost or Teams channel for reviews <span class="sub">The channel's ID; in Teams, its link</span>
     <input name="slack_channel" value="{v('slack_channel')}" placeholder="C012ABC3DE" spellcheck="false" autocomplete="off"></label>
-  <p class="hint">Members who connected Slack ask there for review of the PRs ShadowDev opens, mentioning each repo's
+  <p class="hint">Members who connected that chat ask there for review of the PRs ShadowDev opens, mentioning each repo's
     reviewers; and when one of them is mentioned there with a PR of this project, ShadowDev reviews it for them.</p>
+  <label>Teams, Discord or Google Chat webhook <span class="sub">{"One is saved: paste another to replace it" if project and project.chat_webhook else "Instead of that, or beside it"}</span>
+    <input name="chat_webhook" type="password" placeholder="https://…" autocomplete="off"></label>
+  {'<label class="choice"><input type="checkbox" name="chat_webhook_remove"><span>Remove the saved webhook</span></label>' if project and project.chat_webhook else ""}
+  <p class="hint">Review requests are posted there, signed with the member's name. A webhook can't be read, so reminders,
+    replies and reviews on request need a channel above.</p>
 </section>
 <section class="card">
 <details class="more section"><summary><h3>Jira workflow and fields</h3><span class="muted">Statuses, root cause, sprints,
@@ -99,6 +108,10 @@ def project_page(cfg: Config, user: User, form: dict, project: Project | None, s
     return page(f"{title} · ShadowDev", shell(side, content) + app_scripts(nonce), theme, app=True)
 
 
+TRACKER_HINT = """<p class="hint">On GitHub, GitLab and Gitea its projects are repo names, on Linear team keys, on Azure Boards project
+    names. An issue's key is made of the name and its number: <code>MARKET_FE-12</code> is issue 12 of market-fe. An issue there
+    is Open or Closed, and its labels named <code>status: In Progress</code> are the statuses between. Sprints, fix versions, the
+    root cause field and status rules are Jira's only.</p>"""
 FIX_VERSION_LABELS = (("next", "The next release (lowest open version)"), ("highest", "The highest open version"),
                       ("branch", "The one numbered like the base branch, else the next"))
 
@@ -114,17 +127,17 @@ def _delete_card(project: Project, hidden: str) -> str:
 def _repo_fields(repo: dict) -> str:
     v = lambda k: esc(repo.get(k) or "")
     return f"""<fieldset class="repo"><legend>{v('github') or "New repo"}</legend>
-  <label>GitHub repo <input name="repo_github" value="{v('github')}" placeholder="owner/name or https://github.com/owner/name" spellcheck="false" autocomplete="off"></label>
+  <label>Repo <input name="repo_github" value="{v('github')}" placeholder="https://github.com/owner/name (or its URL on another code host)" spellcheck="false" autocomplete="off"></label>
   <details class="more"><summary>Folder name, description, release branches</summary>
     <label>Folder name <input name="repo_name" value="{v('name')}" placeholder="default: the repo name" spellcheck="false" autocomplete="off"></label>
-    <label>Description for Claude <input name="repo_description" value="{v('description')}" placeholder="default: the GitHub description"></label>
+    <label>Description for Claude <input name="repo_description" value="{v('description')}" placeholder="default: the repo's own description"></label>
     <label>Release branch prefix <input name="repo_release_prefix" value="{v('release_prefix')}" placeholder="release/" spellcheck="false"></label>
   </details>
   <label>Setup command <span class="optional">optional</span><span class="sub">Run once per run, before the tests</span>
     <textarea name="repo_setup" rows="1" spellcheck="false" placeholder="npm ci">{v('setup')}</textarea></label>
   <label>Test command <span class="optional">optional</span><span class="sub">Writes JUnit XML to <code>$SHADOWDEV_REPORT_DIR</code></span>
     <textarea name="repo_test" rows="1" spellcheck="false" placeholder="pytest --junitxml=&quot;$SHADOWDEV_REPORT_DIR/tests.xml&quot;">{v('test')}</textarea></label>
-  <label>Reviewers in Slack <span class="optional">optional</span><span class="sub">Member IDs, mentioned when a PR of this repo needs review</span>
+  <label>Reviewers in chat <span class="optional">optional</span><span class="sub">Mentioned when a PR of this repo needs review. Slack: member IDs; Mattermost: @username; Teams: work address</span>
     <input name="repo_reviewers" value="{v('reviewers')}" placeholder="U012ABC3DE, U045FGH6IJ" spellcheck="false" autocomplete="off"></label>
   <button type="button" class="secondary small" data-remove-repo>Remove repo</button>
 </fieldset>"""

@@ -14,7 +14,7 @@ from pathlib import Path
 from ..config import Config
 from ..models.user import Actor
 from . import rules
-from .agent import SMALL_MODEL_EFFORT, TRIAGE_MODEL, ClaudeSession, claude_config_dir, claude_env, forget_claude_sessions
+from .agent import SMALL_MODEL_EFFORT, TRIAGE_MODEL, ClaudeSession, account_env, claude_config_dir, forget_claude_sessions
 from .prompts import ask_usable
 
 log = logging.getLogger("shadowdev")
@@ -90,7 +90,7 @@ def _ask(cfg: Config, actor: Actor, prompt: str, schema: dict, model: str, what:
     config_dir = claude_config_dir(cfg, actor.claude)
     with tempfile.TemporaryDirectory() as folder:
         workspace = Path(folder)
-        session = ClaudeSession(workspace, claude_env(actor.claude.token, config_dir),
+        session = ClaudeSession(workspace, account_env(cfg, actor.claude),
                                 dataclasses.replace(cfg, claude_timeout_seconds=TIMEOUT_SECONDS), "assistant",
                                 model=model, effort=SMALL_MODEL_EFFORT)
         try:

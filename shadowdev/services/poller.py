@@ -11,9 +11,11 @@ import time
 from datetime import datetime
 
 from ..automation import rules
-from ..clients.atlassian import AtlassianOAuth, JiraAccessLost, jira_client
+from ..clients.atlassian import AtlassianOAuth, JiraAccessLost
 from ..clients.rest import HTTPError
+from ..clients.trackers import jira_client
 from ..models.project import Project
+from ..models.tracker import Query, is_jira
 from ..models.user import User
 from ..repositories.projects import ProjectRepository
 from ..repositories.users import UserRepository
@@ -56,9 +58,10 @@ class Poller:
         """Poll the projects of every active developer who polls, that are due by their interval.
         Returns how many issues were queued. Developers who don't poll are not even loaded."""
         now = now or time.time()
-        queued = 0
+        queued, on_others = 0, self.users.on_other_trackers()
         for user_id, (paused, limits) in self.users.timings().items():
-            if paused or not limits.jira_polling:
+            # Other trackers have no webhook here, so a developer with an account of one is always polled for those.
+            if paused or not (limits.jira_polling or user_id in on_others):
                 continue
             polled = self.users.subscriptions.polled(user_id).values()
             if not any(not at or now - at >= limits.jira_poll_minutes * 60 for at in polled):
@@ -68,7 +71,8 @@ class Poller:
                 continue
             for project in self.projects.on_sites(list(user.sites)):
                 actor = user.actor(project.id)
-                if actor and actor.settings.auto_start and not user.lost_account(project.id):
+                polls = limits.jira_polling or not is_jira(project.cloud_id)
+                if actor and polls and actor.settings.auto_start and not user.lost_account(project.id):
                     try:
                         queued += self._poll_project(user, project, now)
                     except (HTTPError, JiraAccessLost) as e:  # e.g. revoked Jira access: the other projects still run
@@ -88,8 +92,9 @@ class Poller:
         # Starting a sprint changes none of its issues: with an active sprint required, its issues
         # are asked for too, and those not updated since the last poll start only if never run before.
         sprint = " OR sprint in openSprints()" if actor.settings.auto_sprint and project.uses_sprints else ""
-        jql = (f'project in ({keys}) AND assignee = currentUser() AND statusCategory != Done '
-               f'AND (updated >= "-{minutes}m"{sprint}) ORDER BY updated ASC')
+        jql = Query(f'project in ({keys}) AND assignee = currentUser() AND statusCategory != Done '
+                    f'AND (updated >= "-{minutes}m"{sprint}) ORDER BY updated ASC',
+                    sorted(project.jira_projects), mine=True, minutes=minutes)
         jira = jira_client(self.oauth, self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
         issues = jira.search(jql, ["*navigable"], MAX_ISSUES)  # its sprint field's ID differs per site
         if len(issues) == MAX_ISSUES:

@@ -170,7 +170,7 @@ class Spend:
             return None
         t = time.localtime(now)
         midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))
-        return midnight, f"${spent:,.2f} of its ${cap:,.2f} daily cap is spent on this Claude account"
+        return midnight, f"${spent:,.2f} of its ${cap:,.2f} daily cap is spent on this account"
 
 
 def _day(now: float) -> str:

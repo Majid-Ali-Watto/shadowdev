@@ -14,15 +14,19 @@ import time
 
 from ..automation import rules
 from ..automation.pipeline import email_developer
-from ..clients.atlassian import AtlassianOAuth, JiraAccessLost, jira_client
+from ..clients.atlassian import AtlassianOAuth, JiraAccessLost
+from ..clients.chat import Webhook
 from ..clients.jira import Jira
+from ..clients.messengers import messenger
 from ..clients.rest import HTTPError
-from ..clients.slack import Slack, issue_link
 from ..clients.slack import escape as slack_escape
+from ..clients.slack import issue_link
+from ..clients.trackers import jira_client
 from ..config import Config
 from ..models import release
 from ..models.project import Project
 from ..models.release import ReleaseReport, StatusRule
+from ..models.tracker import issue_url
 from ..models.user import User
 from ..repositories.projects import ProjectRepository
 from ..repositories.users import UserRepository
@@ -143,13 +147,18 @@ class ReleaseMover:
         """Tell the developer which tickets stay and what they miss, the ways they chose. Returns
         the problems, for the report."""
         settings, problems = user.subscriptions[project.id].settings, []
-        if settings.tells("missing", "slack") and user.slack:
+        if settings.tells("missing", "slack") and (user.slack or user.chat):
             try:
-                Slack(user.slack.token).post(user.slack.user_id, missing_message(project, gaps_of))
-                log.info("%s: %s told in Slack about %d incomplete tickets", project.name, user.display_name, len(gaps_of))
+                if user.slack:
+                    messenger(user.slack).post(user.slack.user_id, missing_message(project, gaps_of))
+                else:
+                    Webhook(user.chat.url).post(missing_message(project, gaps_of))
+                log.info("%s: %s told in their chat about %d incomplete tickets", project.name, user.display_name, len(gaps_of))
             except HTTPError as e:
-                log.warning("%s: could not tell %s in Slack about incomplete tickets: %s", project.name, user.display_name, e)
-                problems.append("Could not send you the missing fields in Slack: reconnect Slack on the Accounts tab?")
+                log.warning("%s: could not tell %s in their chat about incomplete tickets: %s", project.name, user.display_name, e)
+                problems.append("Could not send you the missing fields in "
+                                + (f"{user.slack.where}: connect it again" if user.slack else "your chat: save its webhook again")
+                                + " on the Accounts tab?")
         actor = user.actor(project.id)
         if settings.tells("missing", "email") and actor and not email_developer(
                 actor, self.cfg, f"{project.name}: tickets not complete yet", missing_message(project, gaps_of, slack=False),
@@ -180,5 +189,5 @@ def missing_message(project: Project, gaps_of: list[tuple[str, StatusRule, list[
                  for key, rule, gaps in gaps_of]
     else:
         lines = [f"• {key} stays in {rule.from_status}, missing {', '.join(gaps)} (needed for {rule.to_status}): "
-                 f"{project.site_url}/browse/{key}" for key, rule, gaps in gaps_of]
+                 f"{issue_url(project.site_url, key)}" for key, rule, gaps in gaps_of]
     return "These tickets are not complete yet, so they were not moved:\n" + "\n".join(lines)

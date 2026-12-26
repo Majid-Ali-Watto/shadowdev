@@ -3,7 +3,8 @@ requests, whether a reply in a thread asks in words, and who already claimed a P
 functions over the text Slack sent: nothing here calls Slack or the database."""
 import re
 
-PR_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/([0-9]{1,9})")
+from ..models.forge import PR_URL_RE, as_slug, prs_in
+
 MENTION_OR_PR_RE = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>|" + PR_URL_RE.pattern)
 REVIEWING = "eyes"  # the reaction on a message that asked, while its PRs are reviewed (reviews.py)
 # A reply in a thread that mentions the developer without linking PRs asks them to review the
@@ -47,7 +48,7 @@ def mention_groups(text: str) -> list[tuple[set[str], list[tuple[str, int]]]]:
                 groups.append((set(), []))
             groups[-1][0].add(mentioned)
         else:
-            (groups[-1][1] if groups else before).append((github, int(number)))
+            (groups[-1][1] if groups else before).append((as_slug(github), int(number)))
     if groups:
         groups[0][1][:0] = before
     return groups
@@ -66,7 +67,7 @@ def asked_in_reply(text: str, parent: str, member: str) -> list[tuple[str, int]]
     mentioned = {m for members, _ in mention_groups(text) for m in members}
     if member not in mentioned or PR_URL_RE.search(text) or not asks_for_review(text) or NOT_ASKED_RE.search(text):
         return []
-    return asked_prs(parent, member) or list(dict.fromkeys((g, int(n)) for g, n in PR_URL_RE.findall(parent)))
+    return asked_prs(parent, member) or list(dict.fromkeys(prs_in(parent)))
 
 
 def claimed_by(message: dict, member: str, github: str, number: int) -> str | None:

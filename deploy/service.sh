@@ -36,7 +36,7 @@ tool_path() {
   else
     found=$(sudo -u "$owner" -H "$shell" -l -i -c "$probe" </dev/null 2>/dev/null || true)
   fi
-  echo "$found" | grep -q '/claude$' || die "the claude CLI is not on $owner's PATH: install it as $owner (INSTALL.md, 2A)"
+  echo "$found" | grep -q '/claude$' || echo "note: the claude CLI is not on $owner's PATH: Claude accounts need it (INSTALL.md, 2A); other AIs don't" >&2
   for d in $(echo "$found" | grep '^/' | xargs -n1 dirname | awk '!seen[$0]++'); do dirs="$dirs$d:"; done
   echo "${dirs}/usr/local/bin:/usr/bin:/bin"
 }

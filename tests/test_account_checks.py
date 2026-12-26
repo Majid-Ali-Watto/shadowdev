@@ -37,7 +37,7 @@ class Env(unittest.TestCase):
         self.users.save_slack(self.me, "xoxp-1", "U1", "T1")
         self.slack = mock.Mock()
         self.emailed = mock.Mock(return_value=True)
-        for patcher in (mock.patch.object(account_checks, "Slack", return_value=self.slack),
+        for patcher in (mock.patch.object(account_checks, "messenger", return_value=self.slack),
                         mock.patch.object(account_checks, "email_developer", self.emailed)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -118,6 +118,13 @@ class RefusedTokenTest(Env):
         self.users.save_slack(self.me, "xoxp-1", "U1", "T1")
         self.assertFalse(self.users.get(self.me).slack.lost)
 
+    def test_another_chats_token_is_named_as_its_own(self):
+        self.users.save_slack(self.me, "mm-1", "u1", "Acme", "teams.microsoft.com")
+        for _ in range(3):
+            REFUSALS.refused(key("mm-1"))
+        self.assertIn("Teams stopped accepting your", self.emailed.call_args.args[2])
+        self.assertIn("Teams kept refusing your token (Acme)", account_problems(self.users.get(self.me))[0])
+
     def test_runs_and_watching_skip_a_lost_account_and_restarts_keep_it_blocked(self):
         sub = self.users.get(self.me).subscriptions[self.market.id]
         self.users.subscriptions.subscribe(self.me, dataclasses.replace(sub, settings=Settings(fix_review_comments=True)))
@@ -156,7 +163,7 @@ class ExpiryCheckTest(Env):
     def setUp(self):
         super().setUp()
         self.checker = AccountChecker(self.app.cfg, self.users)
-        patcher = mock.patch.object(account_checks, "GitHub")
+        patcher = mock.patch.object(account_checks, "forge")
         self.github = patcher.start()
         self.addCleanup(patcher.stop)
 

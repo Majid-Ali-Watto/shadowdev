@@ -7,17 +7,27 @@ import shutil
 import time
 
 from ..automation import limits as claude_limits
-from ..automation.agent import check_token, claude_config_dir, token_variable
+from ..automation.agent import check_api, check_token, claude_config_dir, token_variable
 from ..clients.atlassian import AtlassianOAuth, access_token, jira_api_base, jira_credential
-from ..clients.github import GitHub, commit_identity
+from ..clients.chat import Webhook
+from ..clients.forges import commit_identity, forge
 from ..clients.jira import Jira
+from ..clients.messengers import messenger
 from ..clients.refusals import REFUSALS
 from ..clients.refusals import key as credential
 from ..clients.rest import HTTPError
 from ..clients.slack import SCOPES, Slack
+from ..clients.trackers import tracker_client
 from ..config import ANY_SITE, Config
-from ..models import limits
-from ..models.user import User
+from ..models import ai, limits
+from ..models.chat import kind_of
+from ..models.forge import GITHUB_COM, HOSTS, name_of
+from ..models.messenger import HOSTS as CHATS
+from ..models.messenger import TEAMS
+from ..models.messenger import name_of as messenger_name
+from ..models.tokens import Tokens
+from ..models.tracker import SITES, Tracker, is_jira
+from ..models.user import ClaudeAccount, Site, SlackAccount, User
 from ..repositories.users import AccountInUse, UserRepository
 from .errors import UserError
 from .run_queue import RunQueue
@@ -68,9 +78,12 @@ class AccountService:
             raise UserError(f"Jira sign-in failed ({e.status}). Try again.") from None
         if me.get("accountType") != "atlassian" or not me.get("accountId"):
             raise UserError("Only Jira user accounts can sign in.")
+        return self._save_jira(me, sites, tokens, user)
+
+    def _save_jira(self, me: dict, sites: list[Site], tokens: Tokens, user: User | None) -> int:
         if user and len(user.jira_accounts) >= MAX_ACCOUNTS \
                 and not any(a.account_id == me["accountId"] for a in user.jira_accounts):
-            raise UserError(f"You can connect at most {MAX_ACCOUNTS} Jira accounts.")
+            raise UserError(f"You can connect at most {MAX_ACCOUNTS} issue tracker accounts.")
         try:
             user_id = self.users.save_jira_account(user.id if user else None, me["accountId"],
                                                    me.get("displayName") or me["accountId"], me.get("emailAddress") or "",
@@ -79,11 +92,27 @@ class AccountService:
             for account in saved.jira_accounts if saved else ():
                 if account.account_id == me["accountId"]:
                     REFUSALS.forgive(jira_credential(account.id))  # connected again: its grant may be used
-            self.users.record(user_id, "Connected a Jira account" if user else "Signed in")
+            self.users.record(user_id, ("Connected a Jira account" if is_jira(me["accountId"]) else "Connected an issue tracker account")
+                              if user else "Signed in")
             return user_id
         except AccountInUse:
-            raise UserError("That Jira account is already connected to another ShadowDev account. To move it here, "
+            raise UserError("That account is already connected to another ShadowDev account. To move it here, "
                             "sign in with it and delete that ShadowDev account first.") from None
+
+    def complete_tracker(self, site: Tracker, code: str, user: User | None) -> int:
+        """`complete_jira` for an issue tracker beside Jira (models/tracker.py): only people of the site's organization
+        sign in, and the account works on every site of this server on that host that it belongs to."""
+        try:
+            tokens = self.oauth.others[site.host].exchange(code)
+            near = [t for t in SITES.values() if t.host == site.host and (t == site or site.kind != "azure")]  # Azure: an ID per site
+            clients = {t: tracker_client(t, lambda: tokens.access_token) for t in near}
+            sites = [t for t, client in clients.items() if client.is_member()]
+            if site not in sites:
+                raise UserError(f"Your account there is not a member of {site.name}.")
+            me = clients[site].myself()
+        except HTTPError as e:
+            raise UserError(f"Signing in with {site.name} failed ({e.status}). Try again.") from None
+        return self._save_jira(me, [Site(t.cloud_id, t.url, t.name) for t in sites], tokens, user)
 
     def remove_jira(self, user: User, jira_account_id: str) -> None:
         account = user.jira(form_id(jira_account_id))
@@ -96,42 +125,45 @@ class AccountService:
         self.users.remove_jira_account(user.id, account.id)
         self.users.record(user.id, "Removed a Jira account")
 
-    def connect_github(self, user: User, token: str, label: str = "") -> None:
-        token = without_whitespace(token)
+    def connect_github(self, user: User, token: str, label: str = "", host: str = GITHUB_COM) -> None:
+        """An account on a code host of this server (models/forge.HOSTS)."""
+        token, host = without_whitespace(token), host or GITHUB_COM
+        if host not in HOSTS:
+            raise UserError("Choose one of the code hosts this server knows.")
+        where = name_of(host)
         if not token:
-            raise UserError("Paste a GitHub personal access token.")
+            raise UserError(f"Paste a {where} access token.")
         REFUSALS.forgive(credential(token))  # saved again (say, once authorized for SSO): asked afresh
         try:
-            gh_user, expires = GitHub(token).user_and_expiry()
+            gh_user, expires = forge(host, token).user_and_expiry()
         except HTTPError as e:
-            raise UserError("GitHub did not accept this token." if e.status in (401, 403)
-                            else f"Could not reach GitHub ({e.status}).") from None
-        known = any(g.login == gh_user["login"] for g in user.github_accounts)
+            raise UserError(f"{where} did not accept this token." if e.status in (401, 403)
+                            else f"Could not reach {where} ({e.status}).") from None
+        known = any((g.host, g.login) == (host, gh_user["login"]) for g in user.github_accounts)
         if not known and len(user.github_accounts) >= MAX_ACCOUNTS:
-            raise UserError(f"You can connect at most {MAX_ACCOUNTS} GitHub accounts.")
-        name, email = commit_identity(gh_user)
-        self.users.save_github(user.id, clean_label(label, gh_user["login"]), token, gh_user["login"], name, email, expires)
-        self.users.record(user.id, "Saved a GitHub token", gh_user["login"])
+            raise UserError(f"You can connect at most {MAX_ACCOUNTS} code host accounts.")
+        name, email = commit_identity(gh_user, host)
+        self.users.save_github(user.id, clean_label(label, gh_user["login"]), token, gh_user["login"], name, email, expires, host)
+        self.users.record(user.id, f"Saved a {where} token", gh_user["login"])
 
     def remove_github(self, user: User, github_account_id: str) -> None:
         account = user.github(form_id(github_account_id))
         if not account:
-            raise UserError("That GitHub account is not connected.")
+            raise UserError("That code host account is not connected.")
         self.queue.stop_runs(user.id, {p for p, s in user.subscriptions.items() if s.github_account_id == account.id})
         self.users.remove_github(user.id, account.id)
-        self.users.record(user.id, "Removed a GitHub account", account.login)
+        self.users.record(user.id, f"Removed a {account.where} account", account.login)
 
     def connect_claude(self, user: User, token: str, label: str = "") -> None:
         """A token under a label the developer already has replaces that account's token."""
         token = without_whitespace(token)
+        if not shutil.which("claude"):
+            raise UserError("Claude Code is not installed on this server, which Claude accounts work through; ask its admin.")
         if not token_variable(token):
             raise UserError("That is not a Claude token: use the sk-ant-oat… token from `claude setup-token`, "
                             "or an sk-ant-api… key from the Anthropic Console.")
         label = clean_label(label, "Claude")
-        existing = next((c for c in user.claude_accounts if c.label == label), None)
-        if not existing and len(user.claude_accounts) >= MAX_ACCOUNTS:
-            raise UserError(f"You can connect at most {MAX_ACCOUNTS} Claude accounts.")
-        key = existing.config_key if existing else secrets.token_hex(8)
+        existing, key = self._ai_account(user, label, ai.CLAUDE)
         try:
             check_token(token, claude_config_dir(self.cfg, key), self.cfg)
         except Exception as e:
@@ -141,6 +173,39 @@ class AccountService:
         self.users.save_claude(user.id, label, token, key)
         REFUSALS.forgive(credential(token))
         self.users.record(user.id, "Saved a Claude token", label)
+
+    @staticmethod
+    def _ai_account(user: User, label: str, provider: str) -> tuple[ClaudeAccount | None, str]:
+        """(the developer's account a token under this label replaces, its config key: a new one for a new account)."""
+        existing = next((c for c in user.claude_accounts if c.label == label), None)
+        if existing and existing.provider != provider:
+            raise UserError(f"{label} is your {existing.where} account: choose another label.")
+        if not existing and len(user.claude_accounts) >= MAX_ACCOUNTS:
+            raise UserError(f"You can connect at most {MAX_ACCOUNTS} AI accounts.")
+        return existing, existing.config_key if existing else secrets.token_hex(8)
+
+    def connect_ai(self, user: User, provider: str, token: str, label: str, options: dict[str, str]) -> None:
+        """An account of another AI than Claude (models/ai.py). `options`: its model, small_model, price_in and
+        price_out as typed. Saved once each model answered through a tool, which all work needs."""
+        if provider not in ai.URLS:
+            raise UserError("Choose one of the AI providers this server knows.")
+        name, token = ai.name_of(provider), without_whitespace(token)
+        if not token:
+            raise UserError(f"Paste an API key of {name} (a server that wants none takes any word).")
+        try:
+            chosen = ai.parse_options(**options)
+        except ValueError as e:
+            raise UserError(f"{e}.") from None
+        label = clean_label(label, name)
+        existing, key = self._ai_account(user, label, provider)
+        account = ClaudeAccount(0, label, token, key, provider=provider, options=chosen)
+        REFUSALS.forgive(credential(account.credential))
+        try:
+            check_api(account, self.cfg)
+        except Exception as e:
+            raise UserError(f"{name} did not do a small test: {e}") from None
+        self.users.save_claude(user.id, label, token, key, provider, chosen)
+        self.users.record(user.id, f"Saved an AI account of {name}", label)
 
     def claude_usage(self, user: User) -> dict[int, tuple[str, bool]]:
         """Per Claude account of the developer: (its usage limits in words, "" when not known yet;
@@ -158,21 +223,48 @@ class AccountService:
         """What the account may spend a day before no new run starts on it; "" or 0 for no cap."""
         account, text = user.claude(form_id(claude_account_id)), dollars.strip()
         if not account:
-            raise UserError("That Claude account is not connected.")
+            raise UserError("That AI account is not connected.")
         if text and not CAP_RE.fullmatch(text):
             raise UserError("The daily cap must be US dollars, like 10 or 7.50. Leave it empty for none.")
         cap = float(text or 0)
+        if cap and not (account.is_claude or account.provider in ai.SAYS_COST or account.options.price_in):
+            raise UserError(f"{account.where} doesn't say what a request costs: save the account again with its prices first.")
         self.users.set_claude_cap(account.id, cap)
-        self.users.record(user.id, "Changed a Claude daily cap", f"{account.label}: {f'${cap:,.2f}' if cap else 'none'}")
+        self.users.record(user.id, f"Changed a daily cap of {account.where}", f"{account.label}: {f'${cap:,.2f}' if cap else 'none'}")
 
     def remove_claude(self, user: User, claude_account_id: str) -> None:
         account = user.claude(form_id(claude_account_id))
         if not account:
-            raise UserError("That Claude account is not connected.")
+            raise UserError("That AI account is not connected.")
         self.queue.stop_runs(user.id, {p for p, s in user.subscriptions.items() if s.claude_account_id == account.id})
         if self.users.remove_claude(user.id, account.id):
             shutil.rmtree(claude_config_dir(self.cfg, account), ignore_errors=True)
-        self.users.record(user.id, "Removed a Claude account", account.label)
+        self.users.record(user.id, f"Removed a {account.where} account", account.label)
+
+    def connect_mattermost(self, user: User, token: str, host: str) -> None:
+        """The developer's own access token on one of the team's Mattermost servers, instead of Slack."""
+        token = without_whitespace(token)
+        if host not in CHATS or not token:
+            raise UserError("Choose a Mattermost server of this ShadowDev, and paste an access token of yours there.")
+        self._save_messenger(user, token, host)
+
+    def connect_teams(self, user: User, code: str) -> None:
+        """The code Microsoft sent back becomes a grant to read and write the developer's Teams, instead of Slack."""
+        try:
+            token = self.oauth.others[TEAMS].exchange(code).refresh_token
+        except HTTPError as e:
+            raise UserError(f"Connecting Teams failed ({e.status}). Try again.") from None
+        self._save_messenger(user, token, TEAMS)
+
+    def _save_messenger(self, user: User, token: str, host: str) -> None:
+        name = messenger_name(host)
+        REFUSALS.forgive(credential(token))
+        try:
+            me = messenger(SlackAccount(token, "", "", host=host)).whoami()
+        except HTTPError as e:
+            raise UserError(f"{name} did not accept this ({e}).") from None
+        self.users.save_slack(user.id, token, me["user_id"], me["team"], host)
+        self.users.record(user.id, "Saved a chat account", name)
 
     def connect_slack(self, user: User, token: str) -> None:
         """The developer's own Slack user token: review requests are posted, and mentions of them
@@ -190,7 +282,26 @@ class AccountService:
 
     def remove_slack(self, user: User) -> None:
         self.users.remove_slack(user.id)
-        self.users.record(user.id, "Removed the Slack account")
+        self.users.record(user.id, f"Removed the {user.slack.where if user.slack else 'Slack'} account")
+
+    def connect_chat(self, user: User, url: str) -> None:
+        """The developer's own incoming webhook, where they are written to when they have no Slack: it is saved once
+        a first message went through."""
+        url = without_whitespace(url)
+        if not kind_of(url):
+            raise UserError("Paste the https address of an incoming webhook of Microsoft Teams (Workflows), Discord or Google Chat.")
+        REFUSALS.forgive(credential(url))
+        chat = Webhook(url)
+        try:
+            chat.post("ShadowDev will write to you here.")
+        except HTTPError as e:
+            raise UserError(f"The webhook did not take a message ({e}).") from None
+        self.users.save_chat(user.id, url)
+        self.users.record(user.id, "Saved a chat webhook", chat.name)
+
+    def remove_chat(self, user: User) -> None:
+        self.users.remove_chat(user.id)
+        self.users.record(user.id, "Removed the chat webhook")
 
     def set_paused(self, user: User, paused: bool) -> None:
         """Paused: nothing runs for the developer (webhooks are ignored, queued runs are

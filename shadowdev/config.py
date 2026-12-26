@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .clients.mail import Smtp
+from .models import ai, forge, messenger, tracker
 from .models.limits import Limits
 from .models.settings import EMAIL_RE
 
@@ -126,6 +127,70 @@ def _site_urls(value: str) -> tuple[str, ...]:
     return urls
 
 
+def _git_hosts(value: str | None) -> dict[str, str]:
+    """GIT_HOSTS: the team's own code hosts and what each runs, "gitlab.acme.com=gitlab,github.acme.com=github"."""
+    hosts = {}
+    for item in filter(None, (i.strip().lower() for i in (value or "").split(","))):
+        host, _, kind = (part.strip() for part in item.partition("="))
+        kind = forge.ALIASES.get(kind, kind)
+        if not forge.HOST_RE.fullmatch(host) or kind not in forge.SELF_HOSTED or host in forge.BUILT_IN:
+            raise SystemExit(f"GIT_HOSTS: {item!r} must be a host of your own and what it runs, like gitlab.acme.com=gitlab "
+                             f"({', '.join((*forge.SELF_HOSTED, *forge.ALIASES))}; {', '.join(forge.BUILT_IN)} are always there)")
+        hosts[host] = kind
+    return hosts
+
+
+def _trackers(value: str | None) -> tuple[tracker.Tracker, ...]:
+    """TRACKERS: the sites of issue trackers beside Jira, "github=https://github.com/acme,linear=https://linear.app/acme"."""
+    found = []
+    for item in filter(None, (i.strip() for i in (value or "").split(","))):
+        kind, _, url = (part.strip() for part in item.partition("="))
+        site = tracker.parse(forge.ALIASES.get(kind, kind), url)
+        if not site:
+            raise SystemExit(f"TRACKERS: {item!r} must be a tracker ({', '.join(tracker.KINDS)}) and the address of your organization "
+                             "there, like github=https://github.com/acme (its host, when your own, in GIT_HOSTS too)")
+        found.append(site)
+    return tuple(found)
+
+
+def _chat_hosts(value: str | None) -> tuple[str, ...]:
+    """CHAT_HOSTS: the team's own Mattermost servers, "chat.acme.com"."""
+    hosts = tuple(h.strip().lower() for h in (value or "").split(",") if h.strip())
+    if bad := [h for h in hosts if not forge.HOST_RE.fullmatch(h) or h in messenger.NAMES]:
+        raise SystemExit(f"CHAT_HOSTS: {bad[0]!r} must be the host of your own Mattermost, like chat.acme.com")
+    return hosts
+
+
+def _oauth_apps(value: str | None) -> dict[str, tuple[str, str, str]]:
+    """OAUTH_APPS: ShadowDev as registered on each platform, "github.com=<client ID>:<secret>", with the tenant after them for
+    Microsoft's: host -> (client ID, secret, tenant)."""
+    apps = {}
+    for item in filter(None, (i.strip() for i in (value or "").split(","))):
+        host, _, rest = (part.strip() for part in item.partition("="))
+        parts = rest.split(":")
+        entra = host in (forge.AZURE, messenger.TEAMS)
+        whole = len(parts) == (3 if entra else 2) and all(parts)
+        # Microsoft's shared tenants would let in anyone with an account there.
+        own = not entra or whole and re.fullmatch(r"[A-Za-z0-9.-]+", parts[2]) and parts[2] not in ("common", "organizations", "consumers")
+        if not ((tracker.kind_of(host) or host == messenger.TEAMS) and whole and own):
+            raise SystemExit(f"OAUTH_APPS: the entry of {host!r} must be github.com=<client ID>:<client secret>, or for dev.azure.com and "
+                             "teams.microsoft.com <client ID>:<client secret>:<your tenant's ID>")
+        apps[host] = (parts[0], parts[1], parts[2] if entra else "")
+    return apps
+
+
+def _ai_endpoints(value: str | None) -> dict[str, str]:
+    """AI_ENDPOINTS: chat APIs of the team's own, by name, "ollama=http://localhost:11434/v1"."""
+    found = {}
+    for item in filter(None, (i.strip() for i in (value or "").split(","))):
+        name, _, url = (part.strip() for part in item.partition("="))
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name) or name in ai.NAMES or not re.fullmatch(r"https?://[^\s@?#]+", url):
+            raise SystemExit(f"AI_ENDPOINTS: {item!r} must be a name of its own (lowercase) and the address of an OpenAI-compatible "
+                             "API, like ollama=http://localhost:11434/v1")
+        found[name] = url.rstrip("/")
+    return found
+
+
 @dataclass(frozen=True)
 class Config:
     # Jira sites developers may sign in with and run projects on, e.g. the office and a personal
@@ -155,6 +220,11 @@ class Config:
     worktree_root: Path = STATE_DIR / "worktrees"
     smtp: Smtp | None = None  # optional: the account developers' emails are sent from (SMTP_*)
     metrics_token: str | None = field(default=None, repr=False)  # optional: what GET /metrics asks for; none: no /metrics
+    git_hosts: dict[str, str] = field(default_factory=dict)  # optional: self-hosted GitLab and GitHub: host -> kind
+    ai_endpoints: dict[str, str] = field(default_factory=dict)  # optional: AI APIs of the team's own: name -> address
+    trackers: tuple[tracker.Tracker, ...] = ()  # optional: sites of issue trackers beside Jira
+    chat_hosts: tuple[str, ...] = ()  # optional: the team's own Mattermost servers
+    oauth_apps: dict[str, tuple[str, str, str]] = field(default_factory=dict, repr=False)  # host -> (client ID, secret, tenant)
     admin_emails: tuple[str, ...] = ()  # optional: developers with a Jira account of these emails see the Metrics tab
 
     @property
@@ -178,9 +248,12 @@ class Config:
                 raise SystemExit(f"Missing required environment variable: {name}")
             return value
 
-        for tool in ("git", "claude", "bwrap", "prlimit"):
+        for tool in ("git", "bwrap", "prlimit"):
             if not shutil.which(tool):
                 raise SystemExit(f"{tool} is not installed or not on PATH")
+        if not shutil.which("claude"):
+            logging.getLogger("shadowdev").warning(
+                "claude (Claude Code) is not installed or not on PATH: only accounts of other AI providers can work here")
         moved = [name for name in MOVED_TO_SETTINGS if name in env]
         if moved:
             logging.getLogger("shadowdev").warning(
@@ -210,12 +283,17 @@ class Config:
         if bad := [a for a in admins if not EMAIL_RE.fullmatch(a)]:
             raise SystemExit(f"ADMIN_EMAILS: {bad[0]!r} is not an email address (separate several with commas)")
         sites = env.get("JIRA_SITES") or env.get("JIRA_BASE_URL")  # JIRA_BASE_URL: the v1 name, one site
-        if not sites:
-            raise SystemExit("Missing required environment variable: JIRA_SITES (e.g. https://acme.atlassian.net)")
+        git_hosts = _git_hosts(env.get("GIT_HOSTS"))
+        forge.use(git_hosts)  # which hosts the trackers and apps may be on
+        trackers, oauth_apps = _trackers(env.get("TRACKERS")), _oauth_apps(env.get("OAUTH_APPS"))
+        if missing := [t.host for t in trackers if t.host not in oauth_apps]:
+            raise SystemExit(f"TRACKERS: {missing[0]} needs its app in OAUTH_APPS: developers sign in through it")
+        if not sites and not trackers:
+            raise SystemExit("Missing required environment variable: JIRA_SITES (e.g. https://acme.atlassian.net), or TRACKERS")
         return cls(
-            jira_sites=_site_urls(sites),
-            atlassian_client_id=required("ATLASSIAN_CLIENT_ID"),
-            atlassian_client_secret=required("ATLASSIAN_CLIENT_SECRET"),
+            jira_sites=_site_urls(sites) if sites else (),
+            atlassian_client_id=required("ATLASSIAN_CLIENT_ID") if sites else "",
+            atlassian_client_secret=required("ATLASSIAN_CLIENT_SECRET") if sites else "",
             public_url=public_url,
             webhook_secret=env.get("WEBHOOK_SECRET") or None,
             secret_key=required("SHADOWDEV_SECRET_KEY"),
@@ -230,4 +308,9 @@ class Config:
             smtp=smtp,
             metrics_token=metrics_token,
             admin_emails=admins,
+            git_hosts=git_hosts,
+            trackers=trackers,
+            chat_hosts=_chat_hosts(env.get("CHAT_HOSTS")),
+            oauth_apps=oauth_apps,
+            ai_endpoints=_ai_endpoints(env.get("AI_ENDPOINTS")),
         )

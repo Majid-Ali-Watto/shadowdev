@@ -46,7 +46,7 @@ class NotificationTestsTest(Env):
         self.me_id = self.developer()  # marketplace: MAR, MARS
         self.users.save_slack(self.me_id, "xoxp-1", "U0000MEME0", "acme")
         self.slack = mock.Mock()
-        for patch in (mock.patch.object(notifications, "Slack", return_value=self.slack),
+        for patch in (mock.patch.object(notifications, "messenger", return_value=self.slack),
                       mock.patch.object(pipeline, "send_mail")):
             patch.start()
             self.addCleanup(patch.stop)
@@ -68,7 +68,7 @@ class NotificationTestsTest(Env):
         self.assertIn("MAR-105|MAR-105>: Keep the old endpoint", texts[2])
         for text in texts:
             self.assertIsNone(re.search(r"shadow\s*dev|claude|\bAI\b|\bbot\b|automat|assistant", text, re.I))
-        with self.assertRaisesRegex(UserError, "sent the 3 test Slack messages of marketplace already"):
+        with self.assertRaisesRegex(UserError, "sent the 3 test chat messages of marketplace already"):
             self.send("slack", 2000)
         self.assertEqual(self.slack.post.call_count, 3)
 
@@ -77,7 +77,7 @@ class NotificationTestsTest(Env):
         with self.assertRaisesRegex(UserError, "Wait 21 seconds"):
             self.send("email", 1010)  # one wait for both ways
         self.users.remove_slack(self.me_id)
-        with self.assertRaisesRegex(UserError, "Connect Slack on the Accounts tab first"):
+        with self.assertRaisesRegex(UserError, "Connect Slack or another chat on the Accounts tab first"):
             self.send("slack", 2000)
         self.tests.cfg = self.cfg  # no SMTP
         with self.assertRaisesRegex(UserError, "needs SMTP_HOST"):
@@ -114,6 +114,11 @@ class SlackMembersTest(unittest.TestCase):
         self.assertEqual(slack_members("U012ABC3DE, <@U045FGH6IJ>; @w0789klm0n <@U0111AAAA|majid>", "fe: reviewers"),
                          ("U012ABC3DE", "U045FGH6IJ", "W0789KLM0N", "U0111AAAA"))
         self.assertEqual(slack_members("", "fe: reviewers"), ())
+        people = {"sara": "U" + "S" * 26, "li@acme.com": "U" + "A" * 32}  # in Mattermost and Teams: by name, kept as an ID
+        self.assertEqual(slack_members(f"@sara li@acme.com {people['sara']}", "fe: reviewers", people.get), tuple(people.values()))
+        for wrong in ("@nobody", "../me", "a?b"):
+            with self.assertRaisesRegex(UserError, "@username in Mattermost"):
+                slack_members(wrong, "fe: reviewers", people.get)
         with self.assertRaisesRegex(UserError, r"fe: reviewers: '@majid\.ali' is not a member ID\. Give up to 5"):
             slack_members("U012ABC3DE @majid.ali", "fe: reviewers")
         with self.assertRaisesRegex(UserError, "6 people; at most 5"):
@@ -256,7 +261,7 @@ class ProjectsWebTest(WebTest):
         page = self.request("GET", "/")[2]
         for kind in ("notify_decisions", "notify_missing", "notify_failures"):
             self.assertIn(f'name="set:{kind}"', page)
-        self.assertIn('<option value="both">Slack and email</option>', page)
+        self.assertIn('<option value="both">Chat and email</option>', page)
         self.assertIn("Everything is on this page too. This server sends no email: its .env needs SMTP_HOST.", page)
         # Emails about a project go to the address typed for it, else its accounts'.
         self.assertIn("Now: majid@example.com, the address of your Jira account.", self.request("GET", "/")[2])
@@ -398,13 +403,76 @@ class ProjectsWebTest(WebTest):
             "csrf": csrf, "name": "billing", "cloud_id": OFFICE.cloud_id, "jira_keys": "BIL, HID",
             "github_account_id": github_id, "repo_github": ["acme/billing", "acme/ok"], "repo_test": ["true", "true"]})[2]
         self.assertIn("GitHub account majid cannot push to acme/billing", page)
-        self.assertIn("cannot see Jira project HID on office", page)
+        self.assertIn("cannot see project HID on office", page)
         self.assertEqual(self.app.project_service.visible(self.me()), [])
-        for bad, message in (("not a repo", "give the GitHub repo as owner/name"), ("../..", "give the GitHub repo")):
+        for bad, message in (("not a repo", "give the repo as its URL"), ("../..", "give the repo as its URL")):
             page = self.request("POST", "/project/save", {"csrf": csrf, "name": "x", "cloud_id": OFFICE.cloud_id,
                                                           "jira_keys": "X1", "github_account_id": github_id,
                                                           "repo_github": [bad], "repo_test": [""]})[2]
             self.assertIn(message, page)
+
+    def test_a_gitlab_project_runs_with_a_gitlab_account(self):
+        self.sign_in()
+        csrf = self.csrf()
+        self.assertIn("one of the code hosts", self.request("POST", "/github", {
+            "csrf": csrf, "github_token": "t", "github_host": "evil.com"})[2])
+        self.request("POST", "/github", {"csrf": csrf, "github_token": "gh-tok"})
+        self.request("POST", "/github", {"csrf": csrf, "github_token": "gl-tok", "github_host": "gitlab.com"})
+        self.request("POST", "/claude", {"csrf": csrf, "claude_token": "sk-ant-oat01-x"})
+        hub, lab = self.me().github_accounts  # the same login on two hosts: two accounts
+        self.assertEqual((hub.host, lab.host, hub.login == lab.login), ("github.com", "gitlab.com", True))
+        project = {"csrf": csrf, "name": "shop", "cloud_id": OFFICE.cloud_id, "jira_keys": "SHO", "repo_test": ["true"],
+                   "repo_github": ["https://gitlab.com/acme/shop/app"]}
+        self.assertIn("is on GitLab", self.request("POST", "/project/save", {**project, "github_account_id": hub.id})[2])
+        self.request("POST", "/project/save", {**project, "github_account_id": lab.id})
+        (saved,) = self.app.project_service.visible(self.me())
+        self.assertEqual((saved.repos[0].github, saved.repos[0].name), ("gitlab.com/acme/shop/app", "app"))
+        with mock.patch("shadowdev.clients.chat.request_json") as post:
+            self.assertIn("Paste the https address", self.request("POST", "/chat", {"csrf": csrf, "chat_webhook": "https://evil.com/x"})[2])
+            hook = "https://discord.com/api/webhooks/1/Secret-Part"
+            self.request("POST", "/chat", {"csrf": csrf, "chat_webhook": hook})
+        self.assertEqual((post.call_count, self.me().chat.url), (1, hook))
+        edited = {**project, "github_account_id": lab.id, "project_id": saved.id}
+        for sent, kept in (({"chat_webhook": hook}, hook), ({}, hook), ({"chat_webhook_remove": "on"}, "")):
+            self.request("POST", "/project/save", {**edited, **sent})
+            self.assertEqual(self.app.projects.get(saved.id).chat_webhook, kept)
+            for page in ("/", f"/project?id={saved.id}"):
+                self.assertNotIn("Secret-Part", self.request("GET", page)[2])
+        self.projects.db.rotate()  # with a NULL webhook in it
+        self.assertEqual(self.me().chat.url, hook)
+        me = self.me()
+        self.assertIn("choose an account there", self.request("POST", "/project/join", {
+            "csrf": csrf, "project_id": saved.id, "jira_account_id": me.jira_accounts[0].id, "github_account_id": hub.id,
+            "claude_account_id": me.claude_accounts[0].id, "mode": "bugs"})[2])
+
+    def test_an_account_of_another_ai(self):
+        self.sign_in()
+        csrf = self.csrf()
+        form = {"csrf": csrf, "ai_provider": "openai", "ai_token": "sk-proj-Secret", "ai_model": "big-1", "ai_small_model": "",
+                "ai_price_in": "", "ai_price_out": ""}
+        with mock.patch("shadowdev.services.accounts.check_api") as check:
+            for bad, message in (({"ai_provider": "evil"}, "AI providers this server knows"), ({"ai_model": "a b"}, "Type the model"),
+                                 ({"ai_price_in": "2"}, "Give both prices")):
+                self.assertIn(message, self.request("POST", "/ai", {**form, **bad})[2])
+            check.side_effect = RuntimeError("no tools")
+            self.assertIn("did not do a small test: no tools", self.request("POST", "/ai", form)[2])
+            self.assertEqual(self.me().claude_accounts, ())
+            check.side_effect = None
+            self.request("POST", "/ai", form)
+            (account,) = self.me().claude_accounts
+            self.assertEqual((account.where, account.label, account.token, account.options.model),
+                             ("OpenAI", "OpenAI", "sk-proj-Secret", "big-1"))
+            page = self.request("GET", "/")[2]
+            self.assertIn("OpenAI · big-1", page)
+            self.assertNotIn("sk-proj-Secret", page)
+            cap = {"csrf": csrf, "claude_account_id": account.id, "dollars": "5"}
+            self.assertIn("doesn&#x27;t say what a request costs", self.request("POST", "/claude/cap", cap)[2])
+            self.request("POST", "/ai", {**form, "ai_price_in": "2.5", "ai_price_out": "10"})  # the same label: the same account
+            self.request("POST", "/claude/cap", cap)
+        (saved,) = self.me().claude_accounts
+        self.assertEqual((saved.id, saved.daily_cap, saved.options.price_out), (account.id, 5, 10))
+        self.assertIn("choose another label", self.request("POST", "/claude", {
+            "csrf": csrf, "claude_token": "sk-ant-oat01-x", "claude_label": "OpenAI"})[2])
 
     def test_statuses_must_be_the_jira_projects_own(self):
         self.sign_in()
@@ -481,21 +549,21 @@ class ProjectsWebTest(WebTest):
         market = add_project(self.projects, uid, "marketplace", ["MAR"])
         join(self.users, uid, market, ME)
         page = self.request("GET", "/")[2]
-        self.assertIn('value="slack" disabled>Send a test Slack message</button>', page)  # Slack not connected
+        self.assertIn('value="slack" disabled>Send a test chat message</button>', page)  # Slack not connected
         self.assertIn('value="email" disabled>Send a test email</button>', page)  # no SMTP on this server
         self.users.save_slack(uid, "xoxp-1", "U0000MEME0", "acme")
         slack = mock.Mock()
         send = lambda: self.request("POST", "/project/test-message", {"csrf": self.csrf(), "project_id": market.id,
                                                                       "way": "slack"})
-        with mock.patch.object(notifications, "Slack", return_value=slack), \
+        with mock.patch.object(notifications, "messenger", return_value=slack), \
              mock.patch.object(notifications, "COOLDOWN_SECONDS", 0):  # the wait is tested with the service
             self.assertEqual(send()[1], "/?ok=test-sent")
-            self.assertIn("Send a test Slack message (2 left)", self.request("GET", "/")[2])
+            self.assertIn("Send a test chat message (2 left)", self.request("GET", "/")[2])
             send()
             send()
-            self.assertIn("You have sent the 3 test Slack messages of marketplace already.", send()[2])
+            self.assertIn("You have sent the 3 test chat messages of marketplace already.", send()[2])
         self.assertEqual(slack.post.call_count, 3)
-        self.assertIn('value="slack" disabled>3 test Slack messages sent</button>', self.request("GET", "/")[2])
+        self.assertIn('value="slack" disabled>3 test chat messages sent</button>', self.request("GET", "/")[2])
         # Sending messages out is rate limited, like the routes anyone can call.
         self.assertEqual(LIMITS["/project/test-message"], 6)
 

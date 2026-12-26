@@ -4,9 +4,10 @@ cause), or In Progress -> PR Review once a comment links its PR. A project's own
 (none by default: workflows differ);
 each developer switches the moves on for themselves (Settings.release_moves), and they act only on tickets assigned to that developer."""
 import json
-import re
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
+
+from .forge import prs_in
 
 if TYPE_CHECKING:
     from .project import Project
@@ -25,7 +26,6 @@ ALIASES = {**{label.lower(): name for name, label in CHECKS}, **{name: name for 
            "time tracking": "time_spent", "time spent": "time_spent", "estimate": "original_estimate",
            "parent ticket": "parent", "fix versions": "fix_version", "pull request": "pr_link",
            "pr": "pr_link", "ticket comment has pr link": "pr_link", "comment has pr link": "pr_link"}
-_PR_URL_RE = re.compile(r"github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/[0-9]+")
 MAX_RULES = 8
 MAX_STATUS_CHARS = 60
 
@@ -109,7 +109,7 @@ def missing(rule: StatusRule, fields: dict, project: "Project") -> list[str]:
         "parent": bool(fields.get("parent")),
         "original_estimate": _positive(fields.get("timeoriginalestimate")),
         "time_spent": _positive(fields.get("timespent")),
-        "pr_link": any(m.lower() in ours for m in _PR_URL_RE.findall(comments)),
+        "pr_link": any(slug.lower() in ours for slug, _ in prs_in(comments)),
     }
     return [LABELS[c] for c in rule.checks if not passed[c]]
 

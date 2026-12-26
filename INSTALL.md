@@ -82,7 +82,7 @@ Open `.env` in any editor and fill in:
 
 | Setting | Value |
 |---|---|
-| `JIRA_SITES` | your Jira site, e.g. `https://acme.atlassian.net` (several: comma-separated) |
+| `JIRA_SITES` | your Jira site, e.g. `https://acme.atlassian.net` (several: comma-separated). No Jira? Leave it empty and set `TRACKERS` and `OAUTH_APPS` ([Admin](docs/ADMIN.md#sign-in-apps-other-issue-trackers-and-teams)) instead of the Jira sign-in app |
 | `ATLASSIAN_CLIENT_ID`, `ATLASSIAN_CLIENT_SECRET` | from the Jira sign-in app |
 | `PUBLIC_URL` | the address you chose, e.g. `http://localhost:8080` |
 | `SHADOWDEV_SECRET_KEY` | the key `openssl` printed |
@@ -228,7 +228,8 @@ On the ShadowDev page:
    fine-grained token for the projects' repositories with **Contents** and **Pull requests** set to
    read and write (add **Checks**, **Commit statuses** and **Actions** read, so failing CI gets
    fixed), or a classic token with the `repo` scope. With organization SSO, authorize it for the
-   organization.
+   organization. For GitLab, Bitbucket, Azure DevOps, Gitea or GitHub Enterprise choose the code host there ([User guide](docs/USER-GUIDE.md) says which
+   token); your team's own GitLab, Gitea, Bitbucket Data Center or GitHub Enterprise is added in `.env` first (`GIT_HOSTS`).
 3. **Accounts → Claude**: on your own computer, install Claude Code and run `claude setup-token`:
 
    ```bash
@@ -239,8 +240,10 @@ On the ShadowDev page:
 
    Your browser opens: sign in to the Claude account to use and press **Authorize**, then paste
    the `sk-ant-oat…` token it prints into the page. An Anthropic Console API key works too.
+   No Claude? **Accounts → Another AI** takes an API key of OpenAI, Gemini, Grok, DeepSeek, Mistral, Groq or OpenRouter, or a
+   model of your own (`AI_ENDPOINTS` in `.env`).
 4. **Projects**: join a project, or **Add a project** with its Jira project keys and repos (paste
-   `owner/name` or the GitHub URL), and choose which GitHub and Claude account it runs with.
+   `owner/name` or the repo's URL), and choose which code host and AI account it runs with.
 5. **Try it without touching Jira or GitHub** (a dry run: the real pipeline on a made-up issue,
    nothing posted or pushed):
 
@@ -293,7 +296,7 @@ From then on, issues assigned to you in your projects are worked on as they come
 |---|---|
 | `Missing required environment variable: …` | fill that line in `.env` |
 | `SHADOWDEV_SECRET_KEY is not a valid key` | generate it again with `openssl` (step 2) and paste the whole line |
-| `bwrap is not installed or not on PATH` (or git, claude, prlimit) | install it (2A, step 1), or use Docker |
+| `bwrap is not installed or not on PATH` (or git, prlimit; `claude` is only a warning) | install it (2A, step 1), or use Docker |
 | `bwrap: No permissions to create new namespace` | directly: on Debian, `sudo sysctl kernel.unprivileged_userns_clone=1`; on Ubuntu 24.04 and later, keep the `apparmor` profiles package that allows bwrap. In Docker: start it with `make docker-up` or `docker compose`, which give bwrap what it needs; a plain `docker run` doesn't |
 | `PUBLIC_URL must be https://` | use https, or `http://localhost:8080` while you try it |
 | Atlassian says the redirect URI or callback is wrong | the app's callback URL must be exactly `PUBLIC_URL/oauth/jira/callback` |

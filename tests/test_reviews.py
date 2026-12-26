@@ -61,7 +61,7 @@ class WatcherTest(unittest.TestCase):
         self.slack.history.return_value = []
         self.slack.replies.return_value = []
         self.slack.message.return_value = None
-        for name, client in (("GitHub", self.github), ("Slack", self.slack)):
+        for name, client in (("forge", self.github), ("messenger", self.slack)):
             patch = mock.patch.object(reviews, name, return_value=client)
             patch.start()
             self.addCleanup(patch.stop)

@@ -3,6 +3,7 @@ text version beside). Mail apps drop <style> and run no script, so styles are in
 table. What a question says comes from Claude, and status names from Jira: every value is escaped."""
 from ..models.project import Project
 from ..models.release import StatusRule
+from ..models.tracker import issue_url
 from .components import esc
 
 FONT = "font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
@@ -54,7 +55,7 @@ def _row(head: str, body: str) -> str:
 
 
 def _issue(site_url: str, key: str) -> str:
-    return (f'<a href="{esc(site_url)}/browse/{esc(key)}" style="color:{ACCENT};font-weight:600;'
+    return (f'<a href="{esc(issue_url(site_url, key))}" style="color:{ACCENT};font-weight:600;'
             f'text-decoration:none">{esc(key)}</a>')
 
 

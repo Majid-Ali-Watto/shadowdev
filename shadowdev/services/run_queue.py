@@ -17,9 +17,11 @@ from ..automation.agent import claude_config_dir
 from ..automation.cancel import Cancelled, CancelToken
 from ..automation.pipeline import ask_for_review, ask_for_reviews, notify_developer, process_issues
 from ..automation.timing import END, duration
-from ..clients.atlassian import AtlassianOAuth, jira_client
-from ..clients.github import GitHub
+from ..clients.atlassian import AtlassianOAuth
+from ..clients.forges import forge
+from ..clients.trackers import jira_client
 from ..config import Config
+from ..models.forge import name_of
 from ..models.issue import NOT_FINISHED
 from ..models.project import Project
 from ..repositories.held import HeldRepository
@@ -454,7 +456,10 @@ class RunQueue:
             return "automation is paused"
         actor = user.actor(project.id)
         if not actor:
-            return f"you left {project.name}, or its GitHub or Claude account was removed"
+            return f"you left {project.name}, or its code host or AI account was removed"
+        if actor.github.host != project.host:  # its repos moved: a token is only ever sent to its own host
+            return (f"the repos of {project.name} are on {name_of(project.host)}: choose an account there for it, "
+                    f"instead of your {actor.github.where} one")
         if lost := user.lost_account(project.id):  # nothing is sent with it again (clients/refusals.py)
             return f"{lost} kept being refused (expired or revoked): save it again under Accounts"
         return project, user, actor
@@ -471,9 +476,9 @@ class RunQueue:
             actor = actor.with_claude(claude_key)
             log.info("%s: its Claude account is at its limit; working with %s", label, actor.claude.label)
         self.runs.update(run_id, "running")
-        self.runs.set_accounts(run_id, f"GitHub {actor.github.login}; Claude {actor.claude.label}")
+        self.runs.set_accounts(run_id, f"{actor.github.where} {actor.github.login}; {actor.claude.where} {actor.claude.label}")
         jira = jira_client(self.oauth, self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
-        github = GitHub(actor.github.token)
+        github = forge(actor.github.host, actor.github.token)
         if self.held:  # comments on tickets and PRs, as people read them, wait for the developer's working hours
             held = lambda service, call, args: self.held.hold_call(user_id, project_id, service, call, args)
             jira, github = Holding(jira, "jira", actor.settings, held), Holding(github, "github", actor.settings, held)

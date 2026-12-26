@@ -1,6 +1,7 @@
 import re
 from urllib.parse import urlencode
 
+from ..models.tracker import issue_url
 from .refusals import guarded
 from .refusals import key as credential
 from .rest import HTTPError, request_json
@@ -27,8 +28,8 @@ def link(url: str, text: str = "") -> str:
 
 
 def issue_link(site_url: str, key: str) -> str:
-    """An issue key that opens the issue on its Jira site."""
-    return link(f"{site_url.rstrip('/')}/browse/{key}", key)
+    """An issue key that opens the issue on its site."""
+    return link(issue_url(site_url, key), key)
 
 
 def link_issues(text: str, site_url: str, keys) -> str:

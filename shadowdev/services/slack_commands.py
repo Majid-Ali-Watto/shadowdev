@@ -15,12 +15,17 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from ..automation import assistant, rules
-from ..clients.atlassian import AtlassianOAuth, JiraAccessLost, jira_client
+from ..clients.atlassian import AtlassianOAuth, JiraAccessLost
+from ..clients.forges import forge
 from ..clients.github import GitHub
+from ..clients.messengers import messenger
 from ..clients.rest import HTTPError
-from ..clients.slack import Slack, escape
+from ..clients.slack import escape
+from ..clients.trackers import jira_client
 from ..config import Config
+from ..models.forge import prs_in
 from ..models.overview import pr_state
+from ..models.tracker import Query
 from ..models.user import User
 from ..repositories.command_log import CommandLog
 from ..repositories.projects import ProjectRepository
@@ -30,7 +35,6 @@ from ..repositories.users import UserRepository
 from .code_facts import read_code
 from .errors import UserError
 from .projects import run_all
-from .review_requests import PR_URL_RE
 from .runs import RunService
 from .slack_text import pretty
 
@@ -64,7 +68,7 @@ WORK_RE = re.compile(r"(?:please\s+)?(?:work(?:\s+on)?|run|fix|start|handle|do)\
 MOVE_RE = re.compile(r"(?:please\s+)?(?:move|transition)\b(.*)\Z", re.IGNORECASE | re.DOTALL)
 STATUS_RE = re.compile(r"(?:to|into|as|=>)\s+(\S.*)\Z", re.IGNORECASE | re.DOTALL)
 REVIEW_RE = re.compile(r"(?:please\s+)?(?:re-?review|review|approve)\b(.*)\Z", re.IGNORECASE | re.DOTALL)
-SHORT_PR_RE = re.compile(r"(?<![\w/.-])([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([0-9]{1,9})\b")  # owner/name#12
+SHORT_PR_RE = re.compile(r"(?<![\w/.-])((?:[A-Za-z0-9_.-]{1,100}/){1,10}[A-Za-z0-9_.-]{1,100})#([0-9]{1,9})\b")  # owner/name#12
 PR_WORDS_RE = re.compile(r"\b(?:prs?|pulls?|pull requests?|merge[sd]?|open(?:ed)?|review(?:s|ed)?|approved|drafts?)\b", re.IGNORECASE)
 KEY_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]+-[0-9]+")
 ISSUE_WORDS_RE = re.compile(r"\b(?:tickets?|issues?|tasks?|bugs?|assigned|assignee|to-?do|in progress|in review|backlog)\b",
@@ -128,7 +132,7 @@ def parse(text: str, follow_up: bool = False) -> Command | None:
             return Command("move", keys, status.group(1).strip(), text=rest)
     if review := REVIEW_RE.match(rest):
         body = review.group(1)
-        prs = [(github, int(number)) for github, number in PR_URL_RE.findall(body) + SHORT_PR_RE.findall(body)]
+        prs = [(github, int(number)) for github, number in prs_in(body) + SHORT_PR_RE.findall(body)]
         return Command("review", prs=tuple(dict.fromkeys(prs)), text=rest)
     return Command("other", text=rest)
 
@@ -189,7 +193,7 @@ class SlackCommands:
         if not seen:  # the first look: only what is said from now on counts
             self.users.mark_commands_seen(user.id, f"{now:.6f}")
             return 0
-        slack, me = Slack(user.slack.token), user.slack.user_id
+        slack, me = messenger(user.slack), user.slack.user_id
         channel = self._channels.get((user.id, me)) or self._channels.setdefault((user.id, me), slack.own_dm(me))
         history = slack.history(channel, RECENT_MESSAGES)
         answered, replies = self.history.threads(user.id)  # the messages it answered, and its answers
@@ -217,7 +221,7 @@ class SlackCommands:
         self.users.mark_commands_seen(user.id, seen)  # and the messages that were not for it
         return len(commands)
 
-    def _thread(self, slack: Slack, channel: str, parent: dict, seen: str, me: str, replies: set[str]) -> list[tuple]:
+    def _thread(self, slack, channel: str, parent: dict, seen: str, me: str, replies: set[str]) -> list[tuple]:
         """The replies in the thread of a message ShadowDev answered, written since `seen`, as events (see _read)."""
         first = parse(str(parent.get("text") or ""))
         earlier = [first.text] if first and first.text else []  # what the developer wrote in the thread so far
@@ -236,17 +240,18 @@ class SlackCommands:
         if message.get("user") != me or message.get("subtype") or message.get("bot_id"):
             return None
         text = str(message.get("text") or "")
-        if follow_up and (text == ACK or text.startswith(OWN_STARTS) or str(message.get("ts")) in replies):
+        # Teams' chat with oneself has no threads: its answers are beside the commands, so they are told apart there too.
+        if str(message.get("ts")) in replies or follow_up and (text == ACK or text.startswith(OWN_STARTS)):
             return None
         return parse(text, follow_up=follow_up)
 
-    def _acknowledge(self, user: User, slack: Slack, channel: str, thread: str) -> None:
+    def _acknowledge(self, user: User, slack, channel: str, thread: str) -> None:
         try:
             slack.post(channel, ACK, thread_ts=thread)
         except HTTPError as e:
             log.warning("could not acknowledge %s's Slack command: %s", user.display_name, e)
 
-    def _answer(self, user: User, slack: Slack, channel: str, message: Message) -> None:
+    def _answer(self, user: User, slack, channel: str, message: Message) -> None:
         """Do it, record how it ended (the Slack commands tab, the metrics) and say so in the thread."""
         command = message.command
         kind = command.kind if command.kind in ("work", "review", "move") else "question"
@@ -302,7 +307,7 @@ class SlackCommands:
             raise UserError(f"{e}.") from None
         ready = self._ready(user)
         if not (found and ready):
-            raise UserError("Name the issues, and join a project with GitHub and Claude first.")
+            raise UserError("Name the issues, and join a project with a code host and an AI account first.")
         return _lines([self._move_one(user, ready, key, status) for key in found[:MAX_MOVES]])
 
     def _move_one(self, user: User, ready: list, key: str, status: str) -> str:
@@ -360,7 +365,7 @@ class SlackCommands:
         text = _plain(message.command.text)
         ready = self._ready(user)
         if not ready:
-            raise UserError("Connect GitHub and Claude, and join a project, first.")
+            raise UserError("Connect a code host and an AI account, and join a project, first.")
         prefixes = frozenset(k for p in ready for k in p.jira_projects)
         keys, prs = _names(text)  # what may be acted on: only keys written whole, as MAR-10
         project = next((p for p in ready if keys and p.handles(keys[0])), ready[0])
@@ -434,7 +439,8 @@ class SlackCommands:
         words = " ".join(re.findall(r"[\w.-]+", route.search))
         lines = []
         for project, repo in found:
-            client = GitHub(user.actor(project.id).github.token)
+            account = user.actor(project.id).github
+            client = forge(account.host, account.token)
             lines += read_code(client, repo.github, "" if ".." in ref else ref, files, words, TOTAL_CODE_CHARS // len(found))
         return lines
 
@@ -446,8 +452,8 @@ class SlackCommands:
             keys = sorted(k for k in project.jira_projects if re.fullmatch(r"[A-Z][A-Z0-9_]*", k))
             if not keys:
                 return
-            found = jira.search(f'project in ({", ".join(keys)}) AND assignee = currentUser() AND statusCategory != Done '
-                                "ORDER BY updated DESC", ["summary", "status", "issuetype"], MAX_ASSIGNED)
+            found = jira.search(Query(f'project in ({", ".join(keys)}) AND assignee = currentUser() AND statusCategory != Done '
+                                      "ORDER BY updated DESC", keys, mine=True), ["summary", "status", "issuetype"], MAX_ASSIGNED)
             lines.extend(f"- {i['key']}: {_clip(str((i.get('fields') or {}).get('summary') or ''), 100)} "
                          f"({((i.get('fields') or {}).get('status') or {}).get('name')})" for i in found)
 
@@ -470,7 +476,7 @@ class SlackCommands:
             keys = sorted(k for k in project.jira_projects if re.fullmatch(r"[A-Z][A-Z0-9_]*", k))
             if not keys:
                 return
-            found = jira.search(f'project in ({", ".join(keys)}) AND text ~ "{words}" ORDER BY updated DESC',
+            found = jira.search(Query(f'project in ({", ".join(keys)}) AND text ~ "{words}" ORDER BY updated DESC', keys, words=words),
                                 ["summary", "status", "assignee", "reporter"], MAX_HITS)
             for i in found:
                 f = i.get("fields") or {}
@@ -496,15 +502,15 @@ class SlackCommands:
             asks.append(lambda p=project, s=sub: issues(p, jira_client(self.oauth, self.users, s.jira_account_id, p.cloud_id)))
             actor = user.actor(project.id)
             for repo in project.repos:
-                if (actor.github.login.lower(), repo.github.lower()) not in done:
-                    done.add((actor.github.login.lower(), repo.github.lower()))
-                    client = GitHub(actor.github.token)
+                if (actor.github.id, repo.github.lower()) not in done:
+                    done.add((actor.github.id, repo.github.lower()))
+                    client = forge(actor.github.host, actor.github.token)
                     asks += [lambda c=client, g=repo.github: prs(c, g), lambda c=client, g=repo.github: commits(c, g)]
         problems = [p for p in run_all([lambda a=a: self._tried(a) for a in asks]) if p]
         return [f"Search for '{words}' in the developer's projects:",
                 "Jira issues:", *(jira_hits[:MAX_SEARCH_LINES] or ["- none"]),
-                "GitHub pull requests:", *(pr_hits[:MAX_SEARCH_LINES] or ["- none"]),
-                "GitHub commits:", *(commit_hits[:MAX_SEARCH_LINES] or ["- none"]), *problems[:3]]
+                "Pull requests:", *(pr_hits[:MAX_SEARCH_LINES] or ["- none"]),
+                "Commits:", *(commit_hits[:MAX_SEARCH_LINES] or ["- none"]), *problems[:3]]
 
     @staticmethod
     def _tried(ask) -> str | None:
@@ -516,16 +522,16 @@ class SlackCommands:
         return None
 
     def _open_prs(self, user: User, ready: list) -> list[str]:
-        """Their open PRs on GitHub now, in the repos of their projects (each with the GitHub account it runs with):
+        """Their open PRs now, in the repos of their projects (each with the GitHub account it runs with):
         those they opened by hand too, not only the ones ShadowDev did."""
         asks = {}
         for project in ready:
             actor = user.actor(project.id)
             for repo in project.repos:
-                asks.setdefault((actor.github.login.lower(), repo.github.lower()), (actor, repo.github))
+                asks.setdefault((actor.github.id, repo.github.lower()), (actor, repo.github))
 
         def look(actor, github: str) -> list[str]:
-            client = GitHub(actor.github.token)
+            client = forge(actor.github.host, actor.github.token)
             try:
                 found = client.open_prs(github, actor.github.login)[:MAX_OWN_PRS]
             except HTTPError as e:
@@ -543,7 +549,7 @@ class SlackCommands:
                     for p in found]
 
         lines = [line for found in run_all([lambda a=a, g=g: look(a, g) for a, g in asks.values()]) for line in found]
-        return ["Their open PRs on GitHub now, in the repos of their projects:", *(lines[:MAX_OWN_PRS] or ["- none"])]
+        return ["Their open PRs now, in the repos of their projects:", *(lines[:MAX_OWN_PRS] or ["- none"])]
 
     def _issue_facts(self, user: User, ready: list, key: str) -> str:
         project = next((p for p in ready if p.handles(key)), None)
@@ -570,7 +576,8 @@ class SlackCommands:
             return f"Pull request {github}#{number}: not in a repo of the developer's projects."
         project, repo = found
         try:
-            client = GitHub(user.actor(project.id).github.token)
+            account = user.actor(project.id).github
+            client = forge(account.host, account.token)
             pr, reviews = client.pr(repo.github, number), client.latest_reviews(repo.github, number)
         except HTTPError as e:
             return f"Pull request {repo.github}#{number}: could not be read ({_clip(str(e), 100)})."
@@ -633,7 +640,7 @@ def _names(text: str, prefixes: frozenset[str] = frozenset()) -> tuple[list[str]
     default = keys[0].rpartition("-")[0] if keys else next(iter(prefixes)) if len(prefixes) == 1 and ISSUE_WORDS_RE.search(text) else ""
     if default:
         keys += [f"{default}-{n}" for n in BARE_NUMBER_RE.findall(spelled)]
-    prs = list(dict.fromkeys((g, int(n)) for g, n in PR_URL_RE.findall(text) + SHORT_PR_RE.findall(text)))
+    prs = list(dict.fromkeys((g, int(n)) for g, n in prs_in(text) + SHORT_PR_RE.findall(text)))
     return list(dict.fromkeys(keys))[:rules.MAX_KEYS], prs
 
 

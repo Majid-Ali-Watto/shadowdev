@@ -11,10 +11,11 @@ import time
 from collections.abc import Callable
 
 from ..automation.pipeline import ask_for_review, ask_for_reviews, open_prs
-from ..clients.atlassian import AtlassianOAuth, jira_client
-from ..clients.github import GitHub
+from ..clients.atlassian import AtlassianOAuth
+from ..clients.forges import forge
+from ..clients.messengers import messenger
 from ..clients.rest import HTTPError
-from ..clients.slack import Slack
+from ..clients.trackers import jira_client
 from ..models.project import Project
 from ..models.publication import Publication
 from ..models.user import Actor, User
@@ -112,7 +113,7 @@ class Outbox:
                     for row in rows:
                         if row["run_id"]:
                             self.runs.update(row["run_id"], "done", "its branch is pushed, but its PRs were not "
-                                             "opened: you left the project, or its GitHub or Claude account was removed")
+                                             "opened: you left the project, or its code host or AI account was removed")
                         self.held.done([row["id"]])
                     continue
                 self._send(user, project, actor, rows)
@@ -127,7 +128,7 @@ class Outbox:
 
         def client(service: str):
             if service not in clients:
-                clients[service] = GitHub(actor.github.token) if service == "github" else jira_client(
+                clients[service] = forge(actor.github.host, actor.github.token) if service == "github" else jira_client(
                     self.oauth, self.users, user.subscriptions[project.id].jira_account_id, project.cloud_id)
             return clients[service]
 
@@ -169,8 +170,10 @@ class Outbox:
 
     def _reply(self, row, project: Project, user: User, actor: Actor) -> None:
         data = json.loads(row["data"])
+        if not actor.slack.is_on(data["channel"]):
+            return  # of a chat the developer has since left
         try:
-            Slack(actor.slack.token).post(data["channel"], data["text"], data["ts"])
+            messenger(actor.slack).post(data["channel"], data["text"], data["ts"])
         except HTTPError as e:
             log.warning("%s: could not post a Slack reply that waited for working hours: %s", project.name, e)
             return

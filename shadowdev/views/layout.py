@@ -46,7 +46,7 @@ def automation_state(user: User) -> tuple[str, str, str, str]:
         return ("warn", "Paused", "Paused: nothing runs for you until you resume. Your settings are kept.",
                 "/?tab=settings")
     if not ready:
-        return ("warn", "Not set up yet", "Not active yet: connect GitHub and Claude, and join a project with them.",
+        return ("warn", "Not set up yet", "Not active yet: connect a code host and an AI account, and join a project with them.",
                 "/?tab=accounts" if not (user.github_accounts and user.claude_accounts) else "/?tab=projects")
     return ("ok", f"Active · {plural(len(ready), 'project')}",
             f"Active in {plural(len(ready), 'project')}: issues assigned to you there are worked on automatically.",

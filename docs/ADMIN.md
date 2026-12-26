@@ -7,13 +7,13 @@ For whoever runs the server. The first run, step by step, is [INSTALL.md](../INS
 ## Requirements
 
 - **Linux** directly: Python 3.11+, git, [bubblewrap](https://github.com/containers/bubblewrap)
-  (`bwrap`), `pasta` (passt; optional: keeps runs off this machine's `localhost`), `prlimit` (util-linux), the [Claude Code](https://claude.com/claude-code) CLI, and
+  (`bwrap`), `pasta` (passt; optional: keeps runs off this machine's `localhost`), `prlimit` (util-linux), the [Claude Code](https://claude.com/claude-code) CLI (only accounts of another AI work without it), and
   [uv](https://docs.astral.sh/uv/) to install ShadowDev's one dependency, `cryptography`
 - **macOS, Windows, or Linux** in Docker: Docker Desktop (on Windows with WSL2), or Docker Engine
   with its compose plugin. The image brings all of the above, with node, npm and uv for the
   projects' commands ([Dockerfile](../Dockerfile), [deploy/README.md](../deploy/README.md), *Docker*)
 - No clones and no GitHub access of its own: every clone, push and PR uses the developer's token.
-  Developers bring their own Claude login
+  Developers bring their own Claude login, or another AI's API key
 - What the repos' setup and test commands need: for the marketplace, Node from `.nvmrc` with npm,
   and `uv` (it fetches Python 3.12 itself)
 
@@ -82,9 +82,35 @@ Atlassian account use the server and its machine. `ATLASSIAN_CLIENT_ID`,
 *Backups and the key* to change it),
 `WEBHOOK_SECRET` (optional: the shared `/webhook`; each project also has its own), `METRICS_TOKEN` (optional,
 at least 32 characters: turns on `/metrics`, see *Starting and stopping*), `ADMIN_EMAILS` (optional: the
-emails of the admins' Jira accounts, separated by commas; they get the *Metrics* tab, see *Starting and stopping*), `HOST`, `PORT`, and,
+emails of the admins' Jira accounts, separated by commas; they get the *Metrics* tab, see *Starting and stopping*), `GIT_HOSTS` (optional: your own GitLab, Gitea or Forgejo,
+Bitbucket Data Center or GitHub Enterprise Server, `gitlab.acme.com=gitlab,git.acme.com=gitea,bb.acme.com=bitbucket-dc,github.acme.com=github`; the server must reach them over https with a certificate
+it trusts), `TRACKERS`, `OAUTH_APPS` and `CHAT_HOSTS` (optional: see *Sign-in apps*), `AI_ENDPOINTS` (optional: OpenAI-compatible AI APIs of your own, `ollama=http://localhost:11434/v1`; developers can
+then choose them, and only the addresses listed here and the built-in providers are ever sent a key or code), `HOST`, `PORT`, and,
 optional for emailing developers, `SMTP_HOST`, `SMTP_PORT` (587, STARTTLS; 465 for TLS from the start; a relay
 on `localhost` may be unencrypted), `SMTP_USERNAME`, `SMTP_PASSWORD` and `SMTP_FROM`.
+
+### Sign-in apps: other issue trackers, and Teams
+
+`TRACKERS` lists your organization on each issue tracker beside Jira: `github=https://github.com/acme`,
+`gitlab=https://gitlab.com/acme`, `gitea=https://codeberg.org/acme`, `linear=https://linear.app/acme`,
+`azure=https://dev.azure.com/acme`; one on a host of your own is in `GIT_HOSTS` too. **Everyone in that organization can then sign
+in and use this server**, like everyone on a Jira site of `JIRA_SITES`, which may be empty when there is at least one tracker.
+
+Each host needs ShadowDev registered there once as an OAuth app, in `OAUTH_APPS`, always with the callback
+`PUBLIC_URL/oauth/jira/callback`:
+
+| Host | Where | Entry |
+|---|---|---|
+| `github.com`, GitHub Enterprise | *Settings → Developer settings → OAuth Apps* of the organization, which must approve the app | `github.com=ID:secret` |
+| `gitlab.com`, your GitLab | the group's *Settings → Applications*, confidential, scope `api` | `gitlab.com=ID:secret` |
+| `codeberg.org`, `gitea.com`, your Gitea | *Settings → Applications → OAuth2*, confidential | `codeberg.org=ID:secret` |
+| `linear.app` | *Settings → API → OAuth applications* | `linear.app=ID:secret` |
+| `dev.azure.com` | an app registration in Microsoft Entra, with Azure DevOps' `user_impersonation` | `dev.azure.com=ID:secret:tenant` |
+| `teams.microsoft.com` | an app registration in Microsoft Entra, with Graph's delegated `User.Read`, `User.ReadBasic.All`, `ChannelMessage.Send`, `ChannelMessage.Read.All`, `Chat.ReadWrite` and `offline_access`; `ChannelMessage.Read.All` needs an admin's consent | `teams.microsoft.com=ID:secret:tenant` |
+
+The tenant is your own ID or domain; Microsoft's shared ones (`common`) are refused, as they would let anyone in. `CHAT_HOSTS`
+lists your own Mattermost servers (`chat.acme.com`), where developers connect with a personal access token
+(*System Console → Integrations* allows those).
 
 Timing and limits are each developer's own, on the **Settings** tab. Times are in minutes, with
 decimals for less (0.5 is 30 seconds): Poll Jira and its interval (default off, 15), how often GitHub

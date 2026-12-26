@@ -2,6 +2,7 @@
 import re
 from collections.abc import Sequence
 
+from ..models.forge import PR_URL_RE
 from ..models.issue import PR_COMMENT_HEAD, QUESTIONS_HEAD, asked, by_run, comments_of
 from ..models.project import Repo
 
@@ -160,7 +161,7 @@ def chosen_repos(repos: Sequence[Repo], chosen: Sequence[str]) -> tuple[str, ...
 
 def link_text(url: str) -> str:
     """PR #12 for a pull request; for a pushed branch whose PR is to be opened by hand, a link to do so."""
-    return f"PR #{url.rstrip('/').rsplit('/', 1)[-1]}" if "/pull/" in url else "open the PR"
+    return f"PR #{url.rstrip('/').rsplit('/', 1)[-1]}" if PR_URL_RE.fullmatch(url.rstrip("/")) else "open the PR"
 
 
 def pr_links_comment(prs: list[tuple[Repo, str, str]], together_with: list[str]) -> str:
@@ -174,7 +175,7 @@ def pr_links_comment(prs: list[tuple[Repo, str, str]], together_with: list[str])
 MAX_QUESTION_ROUNDS = 2  # times a run may ask about one issue before it must work with what it has
 MAX_QUESTIONS = 5
 MAX_QUESTION_CHARS = 300
-ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9:_-]{1,128}")
+ACCOUNT_ID_RE = re.compile(r"[A-Za-z0-9:_./-]{1,128}")
 
 
 def questions_comment(questions: list[str], reporter: str | None) -> str:

@@ -8,8 +8,8 @@ from .components import confirm, esc
 LIMIT_GROUPS = (
     ("Polling", (
         ("jira_poll_minutes", "min", "How often Jira is asked for issues newly assigned to you, while polling is on."),
-        ("github_poll_minutes", "min", "How often your pull requests are read on GitHub, for review comments and failing CI."),
-        ("slack_poll_minutes", "min", "How often the projects' Slack channels are read, for PRs you are asked to review."),
+        ("github_poll_minutes", "min", "How often your pull requests are read on their code host, for review comments and failing CI."),
+        ("slack_poll_minutes", "min", "How often the projects' chat channels are read, for PRs you are asked to review."),
     )),
     ("Reviews", (
         ("review_quiet_minutes", "min", "Review comments are acted on once no new one came for this long, as a review "
@@ -18,7 +18,7 @@ LIMIT_GROUPS = (
     ("Runs", (
         ("max_parallel_runs", "runs", "Of your runs at the same time, of all your projects together; more wait their turn."),
         ("max_fix_attempts", "tries", "Test runs of a change before the run gives up."),
-        ("claude_timeout_minutes", "min", "One Claude call is stopped after this long."),
+        ("claude_timeout_minutes", "min", "One request to the AI is stopped after this long."),
         ("command_timeout_minutes", "min", "One setup or test command is stopped after this long."),
     )),
     ("Refused tokens", (
@@ -54,16 +54,16 @@ def _limits_card(user: User, hidden: str) -> str:
         + (f"""<div class="setting">
   <div class="setting-text"><label for="limit-jira_polling">Poll Jira for new assignments</label>
     <p class="hint" id="limit-jira_polling-hint">For a machine Jira's webhooks can't reach, like a laptop. Runs can
-      always be started from Run issues now.</p></div>
+      always be started from Run issues now. Projects on other issue trackers are always polled.</p></div>
   <input type="checkbox" class="switch" role="switch" id="limit-jira_polling" name="jira_polling"
     aria-describedby="limit-jira_polling-hint"{" checked" if limits.jira_polling else ""}>
 </div>
 <div class="setting">
-  <div class="setting-text"><label for="limit-slack_commands">Take commands from my Slack messages to myself</label>
-    <p class="hint" id="limit-slack_commands-hint">Write to yourself in Slack, starting with <i>shadowdev</i>:
+  <div class="setting-text"><label for="limit-slack_commands">Take commands from my chat messages to myself</label>
+    <p class="hint" id="limit-slack_commands-hint">Write to yourself in Slack, Mattermost or Teams, starting with <i>shadowdev</i>:
       <i>work on MAR-10</i>, <i>review &lt;PR link&gt;</i>, or a question in your own words, like <i>what is MAR-2204
-      about?</i> It answers in that message's thread. Questions use your Claude account. Needs a Slack token
-      with the scopes <code>im:history</code> and <code>im:write</code>: save the token again under Accounts if yours is
+      about?</i> It answers there. Questions use your project's AI account. A Slack token
+      needs the scopes <code>im:history</code> and <code>im:write</code>: save the token again under Accounts if yours is
       older. Read every Slack interval.</p></div>
   <input type="checkbox" class="switch" role="switch" id="limit-slack_commands" name="slack_commands"
     aria-describedby="limit-slack_commands-hint"{" checked" if limits.slack_commands else ""}>

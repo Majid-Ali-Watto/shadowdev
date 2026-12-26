@@ -113,8 +113,8 @@ class SlackCommandsTest(unittest.TestCase):
         self.assistant.route.return_value = Route("ask")
         self.assistant.answer.return_value = "It is about the login redirect."
         self.commands = self.new_reader()
-        for name, value in (("Slack", mock.Mock(return_value=self.slack)), ("assistant", self.assistant),
-                            ("jira_client", mock.Mock(return_value=self.jira)), ("GitHub", mock.Mock(return_value=self.github))):
+        for name, value in (("messenger", mock.Mock(return_value=self.slack)), ("assistant", self.assistant),
+                            ("jira_client", mock.Mock(return_value=self.jira)), ("forge", mock.Mock(return_value=self.github))):
             patch = mock.patch.object(slack_commands, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -236,6 +236,11 @@ class SlackCommandsTest(unittest.TestCase):
         self.assertEqual(self.poll(NOW + 360), 0)  # and not again
         self.slack.post.reset_mock()
         self.assertEqual(self.new_reader().poll(NOW + 480), 0)
+
+    def test_what_it_answered_in_a_chat_without_threads_is_no_command(self):
+        answer = {"ts": f"{NOW + 5:.6f}", "user": MY_SLACK, "text": "ShadowDev opened 2 PRs"}
+        self.assertIsNone(self.commands._command(answer, MY_SLACK, False, {answer["ts"]}))
+        self.assertIsNotNone(self.commands._command(answer, MY_SLACK, False, set()))
 
     def test_what_it_said_in_a_thread_is_never_read_as_a_question(self):
         self.say("shadowdev review acme/fe#12")
@@ -691,7 +696,7 @@ class SlackCommandsTest(unittest.TestCase):
         self.app.users.subscriptions.unsubscribe(self.me, self.market.id)
         self.say("shadowdev how are things?")
         self.poll(NOW + 120)
-        self.assertEqual(self.replies()[0][0], "Connect GitHub and Claude, and join a project, first.")
+        self.assertEqual(self.replies()[0][0], "Connect a code host and an AI account, and join a project, first.")
         self.assistant.route.assert_not_called()
 
     def test_at_most_ten_messages_are_answered_at_a_time_and_the_rest_next_time(self):

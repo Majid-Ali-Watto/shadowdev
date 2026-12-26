@@ -36,18 +36,21 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from urllib.parse import quote
 
+from ..clients.chat import Webhook
 from ..clients.github import GitHub
 from ..clients.jira import Jira
 from ..clients.mail import send_mail
+from ..clients.messengers import messenger
 from ..clients.rest import HTTPError
-from ..clients.slack import Slack, link, link_issues
 from ..clients.slack import escape as slack_escape
+from ..clients.slack import link, link_issues
 from ..config import Config
+from ..models.forge import compare_url, host_of, name_of, pulls_url
 from ..models.issue import NO_CHANGE, PLAN_HEAD, PRS_UNOPENED, ROOT_CAUSE_HEAD, TESTS_FAILING, Issue
 from ..models.project import Project, Repo
 from ..models.publication import Change, Publication
+from ..models.tracker import issue_url
 from ..models.user import Actor
 from ..views import emails
 from . import gitops, guidance, limits, rules
@@ -184,18 +187,22 @@ def ask_for_review(actor: Actor, project: Project, title: str, opened: list[tupl
     `later(channel, text, thread timestamp)`: given, a reply outside the developer's working hours
     is handed to it, to be posted in those hours, instead of now."""
     channel = thread[0] if thread else project.slack_channel
-    if not (actor.slack and channel and opened):
+    if not opened:
         return None
     ask = f"Kindly review {'this PR' if len(opened) == 1 else 'these PRs'}{' again' if again else ''}"
     ask = f"{done} {ask}".lstrip() + (f": {_titled(title, project)}" if title else ".")
     lines = [f"• {repo.name}: {link(url)} {_mentions(repo.reviewers)}".rstrip() for repo, url in opened]
     text = "\n".join([ask, *lines, "Thanks"])
+    if not thread:
+        ask_in_chat(actor, project, "\n".join([ask, *(f"• {repo.name}: {link(url)}" for repo, url in opened)]), label)
+    if not (actor.slack and actor.slack.is_on(channel)):
+        return None
     if later and thread and not actor.settings.at_work(time.time()):
         later(channel, text, thread[1])
         log.info("%s: outside working hours: the review request waits for them", label)
         return thread
     try:
-        ts = Slack(actor.slack.token).post(channel, text, thread and thread[1])
+        ts = messenger(actor.slack).post(channel, text, thread and thread[1])
     except HTTPError as e:
         log.warning("%s: could not ask for review in Slack: %s", label, e)
         return None
@@ -209,9 +216,9 @@ def ask_for_reviews(actor: Actor, project: Project, entries: list[tuple[str, Rep
     (the run's title, the repo, its PR). A section per repo, headed by its name
     and its reviewers, with each PR under its issue. Returns (channel, timestamp) of the message;
     None without Slack, or when it could not be posted."""
-    if not (actor.slack and project.slack_channel and entries):
+    if not entries:
         return None
-    sections = []
+    sections, plain = [], []  # plain: for a chat that does not know Slack's member IDs
     for repo in project.repos:
         prs = [(title, url) for title, r, url in entries if r.name == repo.name]
         if not prs:
@@ -219,8 +226,12 @@ def ask_for_reviews(actor: Actor, project: Project, entries: list[tuple[str, Rep
         head = f"*{repo.name}* {_mentions(repo.reviewers)}".rstrip()
         lines = [f"• {_titled(title, project)}\n   {link(url)}" for title, url in prs]
         sections.append("\n".join([head, *lines]))
+        plain.append("\n".join([f"*{repo.name}*", *lines]))
+    ask_in_chat(actor, project, "\n\n".join(["Kindly review these PRs:", *plain]), label)
+    if not (actor.slack and actor.slack.is_on(project.slack_channel)):
+        return None
     try:
-        ts = Slack(actor.slack.token).post(project.slack_channel, "\n\n".join(["Kindly review these PRs:", *sections, "Thanks"]))
+        ts = messenger(actor.slack).post(project.slack_channel, "\n\n".join(["Kindly review these PRs:", *sections, "Thanks"]))
     except HTTPError as e:
         log.warning("%s: could not ask for review in Slack: %s", label, e)
         return None
@@ -228,19 +239,35 @@ def ask_for_reviews(actor: Actor, project: Project, entries: list[tuple[str, Rep
     return project.slack_channel, ts
 
 
+def ask_in_chat(actor: Actor, project: Project, text: str, label: str) -> None:
+    """The review request in the team's Teams, Discord or Google Chat, when the project has its webhook. A webhook
+    posts under its own name, so the developer signs; it can't be read, so nothing is followed up there. Not fatal."""
+    if not project.chat_webhook:
+        return
+    try:
+        chat = Webhook(project.chat_webhook)
+        chat.post(f"{text}\nThanks, {slack_escape(actor.display_name)}")
+        log.info("%s: review asked for in %s", label, chat.name)
+    except HTTPError as e:
+        log.warning("%s: could not ask for review in the team's chat: %s", label, e)
+
+
 def notify_developer(actor: Actor, cfg: Config, kind: str, subject: str, text: str, label: str, site_url: str = "",
                      keys=(), html: str = "") -> None:
     """Tell the developer `kind` (Settings.tells) the ways they chose for it in the project:
-    in their own Slack direct messages (if they connected Slack), and by email (if the server can
+    in their own Slack direct messages (without Slack: their chat webhook), and by email (if the server can
     send it), with the issue `keys` in it linked to their issues on `site_url`. Not fatal: the run's
     message on their page says the same. `html`: the email's, beside its text."""
-    if actor.settings.tells(kind, "slack") and actor.slack:
+    if actor.settings.tells(kind, "slack") and (actor.slack or actor.chat):
+        said = link_issues(slack_escape(text), site_url, keys) if site_url else slack_escape(text)
         try:
-            Slack(actor.slack.token).post(actor.slack.user_id, link_issues(slack_escape(text), site_url, keys) if site_url
-                                          else slack_escape(text))
-            log.info("%s: %s told in Slack", label, actor.display_name)
+            if actor.slack:
+                messenger(actor.slack).post(actor.slack.user_id, said)
+            else:
+                Webhook(actor.chat.url).post(said)
+            log.info("%s: %s told in %s", label, actor.display_name, "Slack" if actor.slack else "their chat")
         except HTTPError as e:
-            log.warning("%s: could not tell the developer in Slack: %s", label, e)
+            log.warning("%s: could not tell the developer in %s: %s", label, "Slack" if actor.slack else "their chat", e)
     if actor.settings.tells(kind, "email"):
         email_developer(actor, cfg, subject, text + issue_links(site_url, keys), label, html)
 
@@ -270,18 +297,8 @@ def email_developer(actor: Actor, cfg: Config, subject: str, text: str, label: s
 
 def issue_links(site_url: str, keys) -> str:
     """The issues' addresses, for a plain-text message."""
-    lines = [f"{key}: {site_url}/browse/{key}" for key in keys] if site_url else []
+    lines = [f"{key}: {issue_url(site_url, key)}" for key in keys] if site_url else []
     return "\n\n" + "\n".join(lines) if lines else ""
-
-
-def pulls_url(owner_repo: str, branch: str) -> str:
-    """The repo's PRs from `branch`: where a PR of the same work in another repo is found, whatever its number."""
-    return f"https://github.com/{owner_repo}/pulls?q=" + quote(f"is:pr head:{branch}")
-
-
-def compare_url(owner_repo: str, base: str, branch: str) -> str:
-    """Where to open a PR from `branch` into `base` by hand."""
-    return f"https://github.com/{owner_repo}/compare/{base}...{branch}?expand=1"
 
 
 def comment_all(jira: Jira, issues: list[Issue], text: str) -> None:
@@ -412,7 +429,7 @@ def choose_model(session, issues: list[Issue], note: str, label: str) -> tuple[s
         complexity = None
     model, effort = MODELS.get(complexity, MODELS["complex"])
     log.info("%s: rated %s: worked on by %s%s", label, complexity or "unrated",
-             model or "the Claude account's default model", f" (effort {effort})" if effort else "")
+             model or "the account's default model", f" (effort {effort})" if effort else "")
     return model, effort
 
 
@@ -464,6 +481,8 @@ def _process(keys: list[str], project: Project, actor: Actor, cfg: Config, jira:
              publish: bool, cancel: CancelToken, timings: Timings, note: str, on_model, on_pr, asked,
              on_questions, only: tuple[str, ...] = (), announce=None, hold=None, saved=None,
              on_analysis=lambda result: None) -> tuple[str, str]:
+    if actor.github.host != project.host:  # a token is only ever sent to its own host
+        raise RuntimeError(f"{project.name} is on {name_of(project.host)}, and {actor.github.label} is a {actor.github.where} account")
     with timings.step("Jira and GitHub checks"):
         issues, skipped = select_issues(keys, project, actor, jira)
         for issue in list(issues):
@@ -549,7 +568,7 @@ def _targets(project: Project, actor: Actor, remote: dict[str, list[str]], conti
         no_push = [r.github for r, ok in zip(project.repos, pool.map(lambda r: github.can_push(r.github), project.repos), strict=True)
                    if not ok]
     if no_push:
-        raise RuntimeError(f"your GitHub account {actor.github.login} cannot push to {', '.join(no_push)}")
+        raise RuntimeError(f"your {actor.github.where} account {actor.github.login} cannot push to {', '.join(no_push)}")
     return targets
 
 
@@ -806,7 +825,7 @@ def _commit_and_push(to_ship: list[Checkout], issues: list[Issue], plan: Plan, t
         f"### {i.key}: {i.summary}\n**{'Root cause' if i.kind == 'bug' else 'Plan'}:** {plan.analyses[i.key]}" for i in issues)
     commit_details = "\n\n".join(
         f"{i.key}: {i.summary}\n{'Root cause' if i.kind == 'bug' else 'Plan'}: {plan.analyses[i.key]}" for i in issues)
-    links = ", ".join(f"[{i.key}]({project.site_url}/browse/{i.key})" for i in issues)
+    links = ", ".join(f"[{i.key}]({issue_url(project.site_url, i.key)})" for i in issues)
     proven = f"{proof}\n\n" if proof else ""
     if plan.assumptions:  # what Claude decided that the issue left open: for the reviewers to check
         proven += "**Assumptions** (the issue left these open):\n" + "\n".join(
@@ -927,7 +946,8 @@ def _create_pr(c: Change, repo: Repo, pub: Publication, settings, github: GitHub
             return found
         log.warning("%s: %s branch pushed, but the PR could not be opened: %s", label, repo.name, e)
         out.unopened.append(f"{repo.name}: branch {pub.branch} is pushed, but its PR into {c.base} could not be "
-                            f"opened (GitHub answered {e.status}); open it at {compare_url(repo.github, c.base, pub.branch)}")
+                            f"opened ({name_of(host_of(repo.github))} answered {e.status}); open it at "
+                            f"{compare_url(repo.github, c.base, pub.branch)}")
         return None
 
 

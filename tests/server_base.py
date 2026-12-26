@@ -122,7 +122,7 @@ class WebTest(Env):
 
         self.sequences = []  # (seconds between, the issues in order) of each sequence queued
         self.pool = mock.Mock(submit=submit, submit_sequence=submit_sequence, log=self.runs.log)
-        self.oauth = mock.Mock()
+        self.oauth = mock.Mock(others={})
         self.oauth.authorize_url.side_effect = lambda state: f"https://auth.atlassian.com/authorize?state={state}"
         self.oauth.exchange.return_value = Tokens("access-1", "refresh-1", time.time() + 3600)
         self.oauth.sites.return_value = [OFFICE]
@@ -145,8 +145,8 @@ class WebTest(Env):
         self.github.user_and_expiry.side_effect = lambda: (self.github.user(), 0)  # a token that never expires
         self.github.can_push.return_value = True
         self.github.repo.side_effect = lambda owner_repo: {"description": f"{owner_repo} on GitHub", "permissions": {"push": True}}
-        patches = [mock.patch.object(accounts, "GitHub", return_value=self.github),
-                   mock.patch.object(project_service, "GitHub", return_value=self.github),
+        patches = [mock.patch.object(accounts, "forge", return_value=self.github),
+                   mock.patch.object(project_service, "forge", return_value=self.github),
                    mock.patch.object(accounts, "Jira", return_value=self.jira),
                    mock.patch.object(project_service, "jira_client", return_value=self.jira),
                    mock.patch.object(runs, "jira_client", return_value=self.jira),

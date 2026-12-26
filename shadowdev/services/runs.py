@@ -4,8 +4,9 @@ import secrets
 
 from ..automation import rules
 from ..automation.pipeline import MAX_GROUP
-from ..clients.atlassian import AtlassianOAuth, jira_client
+from ..clients.atlassian import AtlassianOAuth
 from ..clients.rest import HTTPError
+from ..clients.trackers import jira_client
 from ..models.run import RETRYABLE
 from ..models.user import User
 from ..repositories.projects import ProjectRepository
@@ -93,7 +94,7 @@ class RunService:
                                 "choose the project.")
             project = matches[0]
             if not user.actor(project.id):
-                raise UserError(f"{project.name}: choose the GitHub and the Claude account to run it with first.")
+                raise UserError(f"{project.name}: choose the code host and the AI account to run it with first.")
             projects[key] = project
         chosen = {}
         for project in {p.id: p for p in projects.values()}.values():

@@ -2,7 +2,7 @@
 
 A team server that works on Jira bugs and tasks as the developer they are assigned to: Claude Code
 analyses the issue, changes the project's repos, their tests run in a sandbox, and a PR is opened
-with the developer's own GitHub token. A developer has any number of Jira, GitHub and Claude
+with the developer's own GitHub token. A developer has any number of Jira, code host and AI
 accounts (e.g. office and personal); projects are rows in the database, each on one Jira site,
 and each subscription (developer in a project) says which accounts it runs with. README.md
 links to the docs: FEATURES.md (the short version, also the page's Features tab, `views/features.py`:
@@ -49,6 +49,27 @@ Releases are annotated tags `vX.Y.Z` on `main` with a GitHub Release, cut when a
 (a schema change, a new `.env` key, changed behaviour). The commit that is tagged sets `version` in
 `pyproject.toml` to the same number. The release workflow builds the `.deb` from the tag, which must match that version. Release notes link files at the tag (`blob/vX.Y.Z/...`), not
 relatively, and when `database.VERSION` changed they say to `make backup` first: upgrades can't be undone.
+
+## Code hosts, AI providers, chats
+
+- `github` in names (`Repo.github`, `GitHubAccount`) means the code host. A repo is its **slug** (`models/forge.py`): `owner/name` on
+  github.com, with its host in front elsewhere (`gitlab.com/group/app`); a non-GitHub login is stored the same way. Addresses and
+  PR links come from `models/forge.py`, never a hard-coded `github.com`. Clients come from `forges.forge(account.host, account.token)` and
+  all answer in GitHub's shapes. An account is only used for repos on its own host (`Project.host`; checked in `RunQueue._actor`).
+- `jira` in names (`jira_client`, `JiraAccount`, `cloud_id`) means the issue tracker. Another's site (`models/tracker.py`, `TRACKERS`) has a
+  cloud ID and account IDs with "/" in them, which Atlassian's never have (`tracker.is_jira`); clients come from `trackers.jira_client`
+  and answer in Jira's shapes. An issue's address is `tracker.issue_url`, never `/browse/`; a search is a `tracker.Query`. Sprints,
+  fix versions, custom fields, status rules, webhooks and Atlassian's privacy reports are Jira's only. Signing in is OAuth only
+  (`clients/oauth.py`, `OAUTH_APPS`), for members of the listed organization.
+- `slack` in names (`user.slack`, `slack_channel`) means the chat read and written as the developer: Slack, Mattermost (`CHAT_HOSTS`) or
+  Teams (`models/messenger.py`). Clients come from `messengers.messenger(account)` and answer in Slack's shapes; check
+  `account.is_on(channel)` before using a stored channel: it may be another chat's.
+- `claude` in names (`ClaudeAccount`, `ClaudeSession`) means the AI. Another provider's account (`provider`, `options`; `models/ai.py`) works
+  through `automation/api_agent.py`, its tools through `automation/toolbox.py`: standalone Python run by whatever `python3` the sandbox has,
+  so it imports nothing of ShadowDev's. Its token never enters a process's environment. `account.credential` is what refusals know it by.
+- Chat webhooks (`models/chat.py`, `clients/chat.py`) only send. The address is a secret: `Webhook` keeps it out of errors. They take Slack's
+  markup, escaped like for Slack.
+- Developer addresses are never free: hosts are built in or the admin's (`GIT_HOSTS`, `TRACKERS`, `CHAT_HOSTS`, `AI_ENDPOINTS`), so nothing can be aimed at the network.
 
 ## Layout and layering
 
@@ -174,8 +195,8 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
     `workspace.heal`, which every flow that pushes goes through.
   - Atlassian's personal data reporting (`services/privacy.py`) must keep erasing closed accounts:
     any new place that stores Atlassian personal data must be cleared by `erase_closed_jira`.
-  - Only sites in `JIRA_SITES` can sign in. Connecting another Jira account starts with a
-    CSRF-checked POST, and an Atlassian account belongs to one developer.
+  - Only sites in `JIRA_SITES` and `TRACKERS` can sign in. Connecting another Jira account starts with a
+    CSRF-checked POST, and an Atlassian (or other tracker's) account belongs to one developer.
 - Every automation is a switch in `models.settings.Settings`, per subscription, checked where it acts
   (pipeline, review, services.reviews, webhook, poller) through `actor.settings`. A new automation
   gets a switch, a line in `views/projects.SWITCHES`, and a test with it off.
@@ -213,12 +234,12 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
 - `tests/helpers.py` builds a config, developers with accounts (`add_developer`), projects
   (`add_project`) and subscriptions (`join`) in a real database.
 - Mocks patch names **where they are used**, so moving a function means updating the patch target:
-  `services.accounts.{GitHub, Jira, check_token}`, `services.projects.{GitHub, jira_client, gitops}`,
+  `services.accounts.{forge, Jira, Slack, messenger, tracker_client, check_token, check_api}`, `services.projects.{forge, jira_client, gitops}`,
   `services.runs.jira_client`, `services.run_queue.{process_issues, jira_client}`,
-  `services.privacy.{report_accounts, access_token}`, `services.account_checks.{GitHub, Slack}`, `services.poller.jira_client`, `services.releases.{jira_client, Slack}`,
-  `automation.pipeline.{ClaudeSession, Slack, send_mail}` (emails from releases too), `automation.review.{ClaudeSession, Slack}`,
-  `services.reviews.{GitHub, Slack, address_review, fix_ci, fix_conflicts, review_pr}`, `services.notifications.Slack`,
-  `services.outbox.{GitHub, jira_client, Slack}`, `services.slack_commands.{Slack, assistant, jira_client, GitHub}`.
+  `services.privacy.{report_accounts, access_token}`, `services.account_checks.{forge, messenger}`, `services.poller.jira_client`, `services.releases.{jira_client, messenger}`,
+  `automation.pipeline.{ClaudeSession, messenger, send_mail}` (emails from releases too), `automation.review.{ClaudeSession, messenger}`,
+  `services.reviews.{forge, messenger, address_review, fix_ci, fix_conflicts, review_pr}`, `services.notifications.messenger`,
+  `services.outbox.{forge, jira_client, messenger}`, `services.slack_commands.{messenger, assistant, jira_client, forge}`, `clients.chat.request_json`.
 - `verify.BASELINES` caches baseline results across runs, and across restarts in the database once
   `build_app` hands it `repositories/baselines.py` (results only, never output); tests clear it,
   store and all, in `setUp`. Tests that

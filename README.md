@@ -26,8 +26,9 @@ flowchart LR
 
 ## In short
 
-- One server for the whole team. Each developer signs in with Jira and connects their GitHub and
-  Claude accounts, as many of each as they use (office and personal).
+- One server for the whole team. Each developer signs in with Jira (or GitHub, GitLab, Gitea, Linear or Azure Boards) and
+  connects their code host (GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Forgejo) and AI accounts (Claude, or OpenAI, Gemini, Grok, DeepSeek, Mistral, Groq, OpenRouter, a local
+  model), as many of each as they use (office and personal). Slack, Mattermost, Teams, Discord, Google Chat and email tell them and their team.
 - Projects live on the web page: paste the repo URLs and Jira keys. Each developer joins with the
   accounts it should run with, and chooses what to automate.
 - Python standard library plus `cryptography`. Claude and the tests run in a

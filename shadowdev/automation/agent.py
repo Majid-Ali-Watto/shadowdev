@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import logging
 import os
@@ -9,9 +10,11 @@ import threading
 import time
 from pathlib import Path
 
+from ..clients.rest import HTTPError
 from ..config import Config
 from ..models.user import Actor, ClaudeAccount
 from . import limits, runlog, sandbox
+from .api_agent import Conversation
 from .cancel import NEVER, CancelToken
 
 READ_ONLY_TOOLS = "Read,Glob,Grep"
@@ -30,6 +33,7 @@ LIMIT_ERROR_RE = re.compile(r"usage limit|session limit|weekly limit|rate.?limit
 # The Claude CLI's own error when the account's token is refused (expired or revoked), not a model's text.
 REFUSED_ERROR_RE = re.compile(r"authentication_error|invalid api key|oauth token (has expired|revoked)|"
                               r"failed to authenticate|please run /login", re.IGNORECASE)
+API_ACCOUNT = "api account"  # in a session's env: the account of another AI than Claude
 CONTINUE = """Your work on the last request was interrupted before you finished. Continue it from where
 you stopped, without redoing what is already done, and then give your answer."""
 
@@ -37,7 +41,7 @@ log = logging.getLogger("shadowdev")
 
 
 class ClaudeRefused(RuntimeError):
-    """The Claude account's token was refused; `config_dir` names the account (claude_config_dir)."""
+    """The token of a Claude account (or another AI's) was refused; `config_dir` names the account (claude_config_dir)."""
 
     def __init__(self, message: str, config_dir: str):
         super().__init__(message)
@@ -72,10 +76,18 @@ def claude_env(token: str, config_dir: Path) -> dict:
     return {**env, "CLAUDE_CONFIG_DIR": str(config_dir), variable: token}
 
 
+def account_env(cfg: Config, account: ClaudeAccount) -> dict:
+    """What a session works with: claude_env, or, for another AI, its account (API_ACCOUNT), which no process gets."""
+    config_dir = claude_config_dir(cfg, account)
+    if account.is_claude:
+        return claude_env(account.token, config_dir)
+    return {"CLAUDE_CONFIG_DIR": str(config_dir), API_ACCOUNT: account}
+
+
 def claude_envs(cfg: Config, actor: Actor) -> list[dict]:
     """The environments of a run's Claude accounts: the one it works with, then those it may
     switch to at a usage limit (none unless the developer switched that on)."""
-    return [claude_env(a.token, claude_config_dir(cfg, a)) for a in (actor.claude, *actor.spare_claudes)]
+    return [account_env(cfg, a) for a in (actor.claude, *actor.spare_claudes)]
 
 
 def config_dirs(envs: list[dict]) -> list[Path]:
@@ -117,6 +129,15 @@ def check_token(token: str, config_dir: Path, cfg: Config) -> None:
             forget_claude_sessions(config_dir, Path(empty))
 
 
+def check_api(account: ClaudeAccount, cfg: Config) -> None:
+    """One small request to each of another AI's models; raises when one doesn't work, or can't call a tool."""
+    schema = {"type": "object", "properties": {"word": {"type": "string"}}, "required": ["word"]}
+    cfg = dataclasses.replace(cfg, claude_timeout_seconds=180)
+    with tempfile.TemporaryDirectory() as empty:
+        for model in dict.fromkeys((TRIAGE_MODEL, None)):
+            Conversation(account, cfg, Path(empty), "", "check", NEVER).ask("Your answer is the word OK.", "", schema, model)
+
+
 def session_dirs(config_dir: Path, workspace: Path) -> list[Path]:
     """The folders of a Claude config dir that hold the transcripts of sessions run in `workspace`."""
     found = []
@@ -151,7 +172,8 @@ def _one_line(text: str, limit: int = LOG_TEXT_CHARS) -> str:
 
 
 class ClaudeSession:
-    """One headless Claude Code conversation, confined to a workspace, as one developer.
+    """One headless Claude Code conversation, confined to a workspace, as one developer. With an account of
+    another AI, the same through its API (`api`: api_agent.Conversation).
 
     Claude reads, edits and creates files itself (Edit/Write, auto-accepted). The ticket
     text is untrusted input, so Claude runs in --restricted mode with only file tools: it
@@ -178,6 +200,8 @@ class ClaudeSession:
         self.model = model  # None: the Claude account's default
         self.effort = effort
         self.session_id: str | None = None
+        account = env.get(API_ACCOUNT)
+        self.api = Conversation(account, cfg, cwd, env["CLAUDE_CONFIG_DIR"], label, cancel) if account else None
 
     def _log_event(self, event: dict) -> None:
         message = event.get("message")
@@ -224,6 +248,11 @@ class ClaudeSession:
         return False
 
     def ask(self, prompt: str, tools: str, schema: dict) -> dict:
+        if self.api:
+            try:
+                return self.api.ask(prompt, tools, schema, self.model)
+            except HTTPError as e:
+                raise (ClaudeRefused(str(e), self.env["CLAUDE_CONFIG_DIR"]) if e.status == 401 else RuntimeError(str(e))) from e
         resume = self.session_id
         while True:
             account = self.env.get("CLAUDE_CONFIG_DIR", "")

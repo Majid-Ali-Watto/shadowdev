@@ -2,7 +2,7 @@
 
 ShadowDev runs on the machine of the developer who installed it. **It has no central server and
 sends nothing to its authors.** Everything it stores stays in that installation's folder on that
-machine. It only talks to Atlassian (Jira), GitHub, Anthropic (Claude) and, if connected, Slack, on that
+machine. It only talks to Atlassian (Jira), the developers' other issue trackers and code hosts (GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, Linear), their AI's provider (Anthropic for Claude, or another they chose) and, if connected, Slack and other chats, on that
 developer's behalf, with the accounts they connected.
 
 ## What is stored
@@ -14,15 +14,16 @@ and `worktrees/` are created with permissions `700`, the database and log files 
 
 | What | Details | Protection |
 |---|---|---|
-| Atlassian (Jira) accounts | account ID, display name, email address (empty if Atlassian hides it), when they were fetched, whether Atlassian refused the grant | |
+| Atlassian (Jira) accounts, and those of other issue trackers | account ID, display name, email address (empty if Atlassian hides it), when they were fetched, whether Atlassian refused the grant | |
 | Jira sites | each site's ID, URL and name, and which accounts can reach it | |
-| Jira access | OAuth access and refresh tokens | encrypted |
-| GitHub accounts | label, login, commit name and email (from the GitHub profile), when the token expires (as GitHub says) | |
-| GitHub access | personal access token | encrypted |
-| Claude accounts | label, and the name of its config folder | |
-| Claude access | `claude setup-token` token or Anthropic API key | encrypted |
-| Slack account (optional) | Slack member ID and workspace name | |
-| Slack access | the developer's Slack user token | encrypted |
+| Jira access, and that of other issue trackers | OAuth access and refresh tokens | encrypted |
+| Code host accounts | label, login, commit name and email (from the GitHub profile), when the token expires (as GitHub says) | |
+| Code host access | personal access token | encrypted |
+| AI accounts | label, the name of its config folder and, for another AI than Claude, its provider, models and prices | |
+| AI access | `claude setup-token` token, or the API key of Anthropic or another provider | encrypted |
+| Slack, Mattermost or Teams account (optional) | member ID and workspace or server name | |
+| Slack, Mattermost or Teams access | the developer's user token, or for Teams the OAuth refresh token | encrypted |
+| Chat webhooks (optional) | the address of a developer's, and of a project's, Teams, Discord or Google Chat webhook | encrypted |
 | Pull requests in review | repo, PR number, branch, and the Slack channel and message where review was asked | |
 | How PRs ended (one year) | for each PR a run opened that has closed: project name, the Claude model that made the change, merged or not, how many review, CI and conflict fixes it took, when it opened and closed | shown only to its developer |
 | Baseline test results (the latest 64, at most 30 days) | for a repo's untouched base commit: whether its tests passed, the report file names, the IDs of the tests that failed | never the code nor the tests' output |
@@ -83,9 +84,12 @@ within those 5 days. The lines of each run are also kept with the run (*Run logs
 |---|---|---|
 | Atlassian (Jira) | requests as the developer's Jira account: reading assigned issues, comments, fields, status changes | the work itself |
 | Atlassian | the stored Atlassian account IDs and when their data was fetched, once a week | [personal data reporting](https://developer.atlassian.com/cloud/jira/platform/user-privacy-developer-guide/), required by Atlassian |
-| GitHub | clones, pushes, pull requests, reviews and review replies as the developer's GitHub account | the work itself |
-| Slack (optional) | messages posted as the developer in the projects' review channels; those channels' messages are read as them, to find review requests | asking for and answering reviews |
+| GitHub, GitLab, Gitea, Linear or Azure Boards, as an issue tracker (optional) | the same as Jira, for a developer who signed in with it | the work itself |
+| GitHub, GitLab, Bitbucket, Azure DevOps, Gitea or Forgejo | clones, pushes, pull requests, reviews and review replies as the developer's account there | the work itself |
+| Slack, Mattermost or Microsoft Teams (optional) | messages posted as the developer in the projects' review channels; those channels' messages are read as them, to find review requests | asking for and answering reviews |
 | Anthropic (Claude) | the issue text and the code Claude reads, as the developer's Claude account | Claude does the analysis and the change |
+| Another AI's provider, if a developer connected one | the issue text and the code its model reads, with the developer's API key | it does the analysis and the change instead |
+| Teams, Discord or Google Chat (optional) | review requests with the developer's name, issue keys and titles and PR links; what a developer is told about their runs | asking for reviews, telling the developer |
 | An AI client the developer adds (optional) | through the MCP server, to whoever holds the developer's token: run IDs, issue keys, project names, statuses, stages, PR links, and the last message of their runs (never the run log), with secret-like text hidden. Nothing about tokens, settings or Jira accounts | the developer chose to connect it |
 
 There is no analytics, telemetry or tracking.

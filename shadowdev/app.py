@@ -4,7 +4,10 @@ from dataclasses import dataclass, field
 
 from .automation import limits, verify
 from .clients.atlassian import AtlassianOAuth
+from .clients.oauth import OAuthApp
+from .clients.teams import GRANTS
 from .config import ANY_SITE, LEGACY_PROJECTS_DIR, Config
+from .models import ai, forge, messenger, tracker
 from .repositories.baselines import BaselineRepository
 from .repositories.command_log import CommandLog
 from .repositories.database import Database
@@ -62,8 +65,12 @@ class App:
 
 
 def database(cfg: Config) -> Database:
+    forge.use(cfg.git_hosts)  # before anything reads a repo or an account
+    ai.use(cfg.ai_endpoints)
+    messenger.use(list(cfg.chat_hosts))
+    tracker.use(list(cfg.trackers))
     # A v1 database had one Jira site (JIRA_BASE_URL, now the first of JIRA_SITES) and project files.
-    legacy_site = cfg.jira_sites[0] if cfg.jira_sites != (ANY_SITE,) else None
+    legacy_site = cfg.jira_sites[0] if cfg.jira_sites not in ((), (ANY_SITE,)) else None
     return Database(cfg.data_dir / "shadowdev.db", cfg.secret_key, LEGACY_PROJECTS_DIR, legacy_site)
 
 
@@ -71,7 +78,10 @@ def build_app(cfg: Config, oauth: AtlassianOAuth | None = None, queue: RunQueue 
     """`oauth` and `queue` default to the real ones; tests pass stand-ins."""
     db = database(cfg)
     users, projects, sessions, runs = UserRepository(db), ProjectRepository(db), SessionRepository(db), RunRepository(db)
-    oauth = oauth or AtlassianOAuth(cfg.atlassian_client_id, cfg.atlassian_client_secret, cfg.oauth_redirect_uri)
+    apps = {host: OAuthApp("teams" if host == messenger.TEAMS else tracker.kind_of(host), host, client_id, secret,
+                           cfg.oauth_redirect_uri, tenant) for host, (client_id, secret, tenant) in cfg.oauth_apps.items()}
+    oauth = oauth or AtlassianOAuth(cfg.atlassian_client_id, cfg.atlassian_client_secret, cfg.oauth_redirect_uri, apps)
+    GRANTS.use(apps[messenger.TEAMS].refresh if messenger.TEAMS in apps else None, users.renew_slack)
     reviews, held, command_log = ReviewRepository(db), HeldRepository(db), CommandLog(db)
     verify.BASELINES.use(BaselineRepository(db))  # baselines measured before a restart are not measured again
     limits.SPEND.use(SpendRepository(db))  # the daily caps on Claude accounts

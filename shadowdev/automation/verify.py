@@ -37,9 +37,10 @@ NOT_TESTED = "no test command is set for this repo, so the change was not tested
 # What a change never touches, as it is written from an issue, a review comment or CI output, which anyone
 # may have written: what CI runs with the repository's secrets, and what says who must review a change;
 CI_CONFIG = re.compile(
-    r"\.github/(?:workflows|actions)/|(?:\.github/)?dependabot\.ya?ml$|(?:\.github/|\.gitlab/|docs/)?CODEOWNERS$"
-    r"|\.(?:circleci|buildkite|gitlab/ci)/"
-    r"|(?:.*/)?(?:\.gitlab-ci|\.travis|\.drone|azure-pipelines|bitbucket-pipelines)\.ya?ml$|(?:.*/)?Jenkinsfile(?:[.-][^/]*)?$",
+    r"\.(?:github|gitea|forgejo)/(?:workflows|actions)/|(?:\.github/)?dependabot\.ya?ml$"
+    r"|(?:\.(?:github|gitlab|gitea|forgejo|bitbucket)/|docs/)?CODEOWNERS$"
+    r"|\.(?:circleci|buildkite|gitlab/ci|azuredevops|azure-pipelines|woodpecker)/"
+    r"|(?:.*/)?(?:\.gitlab-ci|\.travis|\.drone|\.woodpecker|azure-pipelines[^/]*|bitbucket-pipelines)\.ya?ml$|(?:.*/)?Jenkinsfile(?:[.-][^/]*)?$",
     re.IGNORECASE | re.DOTALL)
 # and what a tool runs by itself on the machine of whoever checks the change out (git hooks, editors, Claude Code).
 AUTO_RUN = re.compile(
@@ -49,7 +50,10 @@ AUTO_RUN = re.compile(
 # one would publish it under the developer's name. Claude's own token is one of them.
 CODE_SECRET_RE = re.compile(
     r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}|sk-ant-[A-Za-z0-9_-]{20,}|xox[abpr]-[A-Za-z0-9-]{20,}"
-    r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk_live_[0-9A-Za-z]{20,}|ATATT3[A-Za-z0-9_=-]{20,})"
+    r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|sk_live_[0-9A-Za-z]{20,}|ATATT3[A-Za-z0-9_=-]{20,}"
+    r"|gl(?:pat|ptt|rt|dt|cbt)-[A-Za-z0-9_.-]{20,}|sk-(?:proj|or|svcacct)-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{40,}"
+    r"|lin_(?:api|oauth)_[A-Za-z0-9]{30,}|BBDC-[A-Za-z0-9+/]{40,}|[A-Za-z0-9]{52}JQQJ9[A-Za-z0-9]{14,}AZDO[A-Za-z0-9]{4})"
+    r"|https://(?:hooks\.slack\.com/services|discord(?:app)?\.com/api/webhooks)/[A-Za-z0-9/_-]{40,}"
     r"|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")
 
 

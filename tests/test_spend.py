@@ -52,7 +52,7 @@ class SpendTest(unittest.TestCase):
         self.assertIsNone(limits.held(self.office, self.now))
         self.cap("10.50")
         until, why = limits.held(self.office, self.now)
-        self.assertEqual(why, "$10.50 of its $10.50 daily cap is spent on this Claude account")
+        self.assertEqual(why, "$10.50 of its $10.50 daily cap is spent on this account")
         self.assertEqual(time.localtime(until)[3:6], (0, 0, 0))
         self.assertTrue(0 < until - self.now <= 25 * 3600)
         self.assertIsNone(limits.held(self.office, until + 1))  # a new day

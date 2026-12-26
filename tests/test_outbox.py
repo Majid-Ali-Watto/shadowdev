@@ -29,8 +29,8 @@ class OutboxTest(unittest.TestCase):
         self.github.create_pr.side_effect = lambda repo, **kw: f"https://github.com/{repo}/pull/7"
         self.slack.post.return_value = "111.222"
         self.jira.move_along.return_value = ("In Review", ["In Review"])
-        for target, name, value in ((outbox, "GitHub", self.github), (outbox, "jira_client", self.jira),
-                                    (outbox, "Slack", self.slack), (pipeline, "Slack", self.slack)):
+        for target, name, value in ((outbox, "forge", self.github), (outbox, "jira_client", self.jira),
+                                    (outbox, "messenger", self.slack), (pipeline, "messenger", self.slack)):
             patch = mock.patch.object(target, name, return_value=value)
             patch.start()
             self.addCleanup(patch.stop)

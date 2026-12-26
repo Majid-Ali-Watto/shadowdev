@@ -152,7 +152,7 @@ def serve(cfg: Config) -> None:
     app.commands.start()  # Slack messages to themselves, for the developers who turned commands on in Settings
     app.releases.start()  # finished tickets moved by their projects' status rules, for those who switched it on
     app.outbox.start()  # PRs and Slack replies that waited for their developers' working hours
-    log.info("Jira sites: %s", ", ".join(cfg.jira_sites))
+    log.info("Issue trackers: %s", ", ".join([*cfg.jira_sites, *(t.url for t in cfg.trackers)]))
     log.info("listening on http://%s:%d; developers open %s (Jira webhook at /webhook)", cfg.host, cfg.port, cfg.public_url)
     # Stopped by SIGTERM (systemd, `make down`) or Ctrl+C: nothing new is taken, the runs in progress
     # finish, and what is queued starts again with the server. A second signal stops those runs now.

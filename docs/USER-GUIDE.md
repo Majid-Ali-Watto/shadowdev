@@ -13,6 +13,7 @@ Open the ShadowDev page and:
    renews itself; if you revoke it in your Atlassian account settings, sign in again. Another
    Atlassian account (e.g. your personal one): **Connect another Jira account** on your page.
    Don't sign in with it separately, or it becomes a second ShadowDev account.
+   Your issues are not in Jira? See *Other issue trackers* below: when the admin added yours, you sign in with it instead.
 2. **GitHub**: one or more accounts, each with a label (e.g. *office*, *personal*), each a
    personal access token. Either fine-grained, for the projects' repositories, with
    *Contents: read and write* and *Pull requests: read and write* (plus *Checks*, *Commit
@@ -20,6 +21,20 @@ Open the ShadowDev page and:
    scope, which covers all of that, CI included (plus `workflow` if changes may touch `.github/workflows`). With organization SSO,
    authorize the token for the organization. Branches are pushed and PRs
    opened as you, and commits are authored with your GitHub name and email.
+   Your code is elsewhere? Choose the **code host** in the same form; what this guide says of GitHub then holds there:
+   - **GitLab** (gitlab.com, or your team's own when the admin added it): a personal access token with the `api` scope
+   - **Bitbucket** Cloud: an Atlassian API token *with scopes*, for Bitbucket: read your account and workspaces, read and
+     write repositories and pull requests, read pipelines
+   - **Azure DevOps** (dev.azure.com): a personal access token with *Code: read & write*, *Build: read* and *User Profile: read*
+   - **Gitea or Forgejo** (codeberg.org, gitea.com, or your team's own): an access token with *repository: read and write*,
+     *user: read* and *organization: read*
+   - **Bitbucket Data Center**, when the admin added it: an HTTP access token of yours with *repository write*
+   - **GitHub Enterprise Server**, when the admin added it: a token as for GitHub
+
+   For the assistant's questions, only the latest 200 commits are searched on Azure DevOps, Bitbucket and Gitea, and code is
+   searched on GitHub, GitLab and Bitbucket Cloud (when its workspace has code search on); elsewhere files are found by name.
+
+   A project's repos are all on one host, and you run it with an account there.
 3. **Claude**: one or more accounts, each with a label. Run `claude setup-token` in a terminal
    (install Claude Code first if needed: `curl -fsSL https://claude.ai/install.sh | bash`). Your
    browser opens; sign in to the Claude account you want and press **Authorize**, then paste the
@@ -27,12 +42,20 @@ Open the ShadowDev page and:
    its own config dir on the server, so personal and office sessions never mix. (There is no
    "Sign in with Claude" button like Jira's: Anthropic offers no OAuth app registration for
    third-party tools.)
-4. **Projects**: join the ones on your Jira sites, choosing the GitHub and Claude account for each
+
+   **Another AI**, instead of Claude or beside it: OpenAI, Google Gemini, xAI Grok, DeepSeek, Mistral, Groq, OpenRouter, or a
+   model of your team's own that the admin added. Give your API key and the **model**, as the provider's API names it: a strong
+   coding model that can call tools (saving checks that it does). A **small model** rates issues and does the simple ones. It gets
+   the same tools as Claude (read, search, edit; no commands) and its change passes the same tests and checks. What differs: it
+   sees attached screenshots only when its model takes pictures (else it works from the text), *Switch Claude account at its limit* does nothing, and a rate limit is only waited out for
+   some minutes. The issue and the code it reads go to its provider: use one your company allows. With its **prices** (OpenRouter
+   says them itself) you see what runs cost and can set a daily cap; they are counted without cache discounts.
+4. **Projects**: join the ones on your Jira sites, choosing the code host and AI account for each
    (and the Jira account, if you have two on that site), optionally a base branch per repo, and
    *Bug fixes only* or *Bug fixes and tasks*. Not there yet? **Add a project**:
    - a name, its Jira site and Jira project keys (`MAR, MARS`)
-   - its repos: paste `owner/name` or the GitHub URL. The folder name defaults to the repo name
-     and the description for Claude to GitHub's. Optionally a `setup` command (`npm ci`) and a
+   - its repos: paste their URLs (or `owner/name` on GitHub). The folder name defaults to the repo name
+     and the description for Claude to the repo's own. Optionally a `setup` command (`npm ci`) and a
      `test` command that writes JUnit XML into `$SHADOWDEV_REPORT_DIR` (see [Test gate](ADMIN.md#test-gate-no-new-failures))
    - optionally the Jira statuses to move issues through, and a root cause custom field
 
@@ -207,7 +230,7 @@ Jira webhook → verify signature (the project's secret) → project: by URL, or
 
 **What starts by itself.** Webhooks and polling start only issues assigned to you that meet the
 project's *Start by itself only when* conditions (under *Automation*): in one of its statuses (by
-default *To Do, Open, Backlog, Selected for Development, Reopened*; empty for any), and in an **active sprint** (started, not
+default *To Do, Todo, Open, New, Backlog, Selected for Development, Reopened*; empty for any), and in an **active sprint** (started, not
 ended; on by default). An issue in no sprint, in a future sprint or in an ended one waits. A
 project whose owner unticked **Uses sprints** (Kanban, an operations team) has no sprint condition:
 its issues start on their status alone. Starting
@@ -282,7 +305,7 @@ by them, so no work is paid for twice:
   until when), and Claude then continues in the same conversation from where it stopped. A limit
   that resets later fails the run as before, and its code is deleted
 
-**Daily cap.** Under *Accounts*, each Claude account can have a cap in US dollars a day. Once its requests
+**Daily cap.** Under *Accounts*, each Claude or other AI account can have a cap in US dollars a day. Once its requests
 have cost that much, no new run starts on it until midnight (the server's time): runs stay **queued** and
 say why, and start at once if you raise the cap. Runs in progress finish, so the day can end a little above
 it. Dollars are what Claude reports: its API price, also for a subscription. Questions you ask from Slack
@@ -312,7 +335,7 @@ Console API key reports no limits and is never held.
   left out under **Assumptions**. With *Ask me technical questions* off you are not asked, and it
   keeps to your choice. Ticking every repo lets Claude decide too, as do runs that start by themselves
   (webhook, polling).
-- **Review request in Slack**: *One message for all issues* (the default) or *A message for each
+- **Review request in chat**: *One message for all issues* (the default) or *A message for each
   issue*. One message is posted once the last of the issues run separately has finished, with a
   section per repo (its folder name, with its reviewers) listing each issue and its PR; issues that
   failed or wait for an answer are left out. A single issue, issues fixed together, and runs that
@@ -339,7 +362,7 @@ GitHub token expires within a week, **Overview** says so under *Needs you*. A to
 row, or still refused an hour after it first was, is not sent again until you save it again (connect a
 Jira account again); runs and reviews that need it are skipped meanwhile. Set both under *Settings →
 Timing and limits → Refused tokens*. You are told once, the way you chose for failed runs in the
-projects that use it; a Slack token Slack refuses is told by email. GitHub tokens are also checked once
+projects that use it; a refused Slack token or chat webhook is told in the other one, or by email. GitHub tokens are also checked once
 a day: one that expires within a week is told to you once. A run that fails because a token was refused
 says so first.
 The **Activity** tab lists sign-ins and changes to your accounts and projects (the latest 200, 25 to a page; search
@@ -377,17 +400,17 @@ Slack is only read and posted to where both are set up: you connected Slack, and
 | Match changes across repos (shown when the project has several repos) | what one repo calls of another is not checked, and PRs in several repos don't name each other or a merge order |
 | Work again on reopened issues | an issue with its branch is always skipped |
 | Switch Claude account at its limit (**off** by default) | runs wait for the reset of the project's own Claude account |
-| Tell me: decisions a run needs / tickets not complete yet / runs that failed | each its own way: *In Slack* (the default; for runs that failed, *Slack and email*), *By email*, *Slack and email*, or *Only on this page*. Slack needs Slack connected. A failed run is told with why, and a link to Recent runs; one you stop yourself is not. Email needs `SMTP_HOST` on the server, and goes to the address under *Email me at*, else the email of the project's Jira account, else its GitHub account's (not GitHub's noreply address), else the one you signed in with. *Try it* sends a sample Slack message or email (made-up tickets with the project's keys), 3 of each per project, each a different kind, 30 seconds apart; the email ones count again for a new address. They follow the saved settings, so save first |
+| Tell me: decisions a run needs / tickets not complete yet / runs that failed | each its own way: *In chat* (the default; for runs that failed, *Chat and email*), *By email*, *Chat and email*, or *Only on this page*. Chat is your Slack, or without it your Teams, Discord or Google Chat webhook. A failed run is told with why, and a link to Recent runs; one you stop yourself is not. Email needs `SMTP_HOST` on the server, and goes to the address under *Email me at*, else the email of the project's Jira account, else its GitHub account's (not GitHub's noreply address), else the one you signed in with. *Try it* sends a sample chat message or email (made-up tickets with the project's keys), 3 of each per project, each a different kind, 30 seconds apart; the email ones count again for a new address. They follow the saved settings, so save first |
 | Move the ticket | its status is never changed |
 | Comment on the ticket | no plan (nor root cause, in a project without a root cause field), PR links, failures or questions (and so no questions, and no reopening: it is found by the PR links comment) |
 | Fill the root cause field (shown when the project has one) | a bug's root cause field is left alone |
 | Set the fix version (shown when the project uses fix versions) | the fix version is left alone |
 | Move complete tickets (**off** by default) | tickets are moved by the status rules only when you press **Check now** |
-| Ask for review in Slack | no review request is posted |
+| Ask for review in chat | no review request is posted |
 | Fix review comments / Fix failing CI | its PRs are left to you |
 | Fix merge conflicts | a PR that conflicts with its base branch is left to you. On: the latest base is merged into the PR's branch (a merge, never a rebase or force push), Claude resolves only the conflicted files, the tests run, and the merge is pushed with a comment on the PR; at most once per pair of commits and 3 times per PR. Checked after review comments and before failing CI |
 | Remind reviewers (and after how long: 1 to 24 hours, default 3) | a PR nobody has reviewed is not asked about again. On: once that long has passed since its review was asked for in Slack, with no review or comment from anyone but you, its reviewers are asked again in that thread, at most once a day and 3 times; PRs asked for together get one reply |
-| Review when asked in Slack | mentions in the project's channel are not read |
+| Review when asked in chat | mentions in the project's channel are not read |
 | Review PRs of these repos (one per repo) | that repo's PRs are not reviewed for you, even when you are mentioned with them |
 | Approve as me | a PR that needs no changes gets a comment saying so, and you approve it |
 | Approve without review: *From branch* and *Into branch* (**empty** by default) | every PR you are asked about is reviewed |
@@ -403,6 +426,46 @@ there. ShadowDev's own instructions still decide the workflow: where a repo's in
 commands, branches, Jira or approvals, the pipeline does those steps. A review reads them from the
 PR's base branch, so a PR cannot change how it is judged. They are text: a repo's
 `.claude/settings*.json` (permissions, hooks) is never used, and Claude Code doesn't load it.
+
+## Other issue trackers (optional)
+
+When the admin added them, you sign in with **GitHub, GitLab, Gitea/Forgejo, Linear or Azure Boards** as with Jira, or connect
+them beside it. What this guide says of Jira then holds there, with these differences:
+
+- **Projects** are given by name: repos on GitHub, GitLab and Gitea, team keys on Linear, projects on Azure Boards. Issues are
+  written as keys made of that name: issue 12 of `market-fe` is `MARKET_FE-12` (a `-` is `_`, a `_` is `__`, a `.` is `_DOT_`).
+- **Statuses** of a GitHub, GitLab or Gitea issue are *Open*, *Closed*, and the repo's labels named `status: In Progress` (or
+  `status/…`, `status::…`). GitHub Projects boards are not read. A repo without such labels keeps its issues Open, and an
+  issue commented on after its PR is not taken for one sent back: for that, make a `status: In Review` label.
+- **Types**: a GitHub issue type, a Linear or repo label with *bug* in it, or the Azure work item type; anything else is a *Task*.
+- **New assignments** are always polled, at your *Poll Jira* interval: there is no webhook for them.
+- Sprints, fix versions, the root cause field (the root cause is a comment) and *Move complete tickets* are Jira's only.
+
+## Teams, Discord and Google Chat (optional)
+
+These work through an **incoming webhook**, an address that only takes messages: in Teams, *Workflows → Send webhook alerts*
+on the chat or channel; in Discord, the channel's *Integrations → Webhooks*; in Google Chat, the space's *Apps & integrations →
+Webhooks*. Treat it like a password: whoever has it can post there.
+
+- **To you**: save one under *Accounts*. Without a chat account (below), what ShadowDev tells you (decisions, incomplete tickets, failed runs)
+  goes there. Use a channel only you read.
+- **To your team**: a project's owner sets one in the project editor. Review requests are posted there, signed with your name
+  (a webhook posts under its own), instead of a review channel or beside it. *Ask for review in chat* switches them.
+
+A webhook can't be read, so mentions of reviewers, reminders, replies, reviews on request and commands to yourself need an
+account of yours in Slack, Mattermost or Teams, below. Discord and Google Chat only take messages.
+
+## Mattermost and Teams instead of Slack (optional)
+
+Under *Accounts* connect one of the three; what this guide says of Slack then holds there.
+
+- **Mattermost** (when the admin added your server): your personal access token (*Profile → Security*; the server's admin may have
+  to allow them). The project's review channel is the channel's ID (*View Info*), its reviewers `@username`s.
+- **Teams** (when the admin set it up): **Connect Teams**, and accept. Reading channels usually needs your Microsoft admin's
+  consent. The review channel is the channel's link (*Get link to channel*), its reviewers work addresses. Commands go to your
+  chat with yourself; it has no threads, so each message starts with `shadowdev`, and answers come below it.
+
+A project has one review channel: members connected to another chat are left out of it.
 
 ## Slack and reviews (optional)
 
@@ -458,7 +521,7 @@ ShadowDev from outside:
   branches that are protected on GitHub. Saving checks that each name or pattern matches a branch
   of the project's repos on GitHub. These approvals ask Claude nothing, so the Claude account's
   usage limits never hold them.
-- **Commands to yourself.** Under *Settings → Timing and limits*, switch on *Take commands from my Slack
+- **Commands to yourself.** Under *Settings → Timing and limits*, switch on *Take commands from my chat
   messages to myself* (it needs a Slack token with the scopes `im:history` and `im:write`: save the token again
   under Accounts if yours is older). Then a message you write to yourself in Slack that starts with `shadowdev`
   (any capitals, after at most a word like "hey") is for ShadowDev, read every Slack interval (no HTTPS or public

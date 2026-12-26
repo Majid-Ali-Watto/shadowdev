@@ -44,7 +44,7 @@ class Settings:
     auto_start: bool = True  # work on new assignments by itself (webhook, polling); off: only "Run issues now"
     # What an issue must be like to start by itself: in one of these statuses (empty: any), and, with
     # auto_sprint in a project that uses sprints, in a sprint that is active (started and not completed).
-    auto_statuses: str = "To Do, Open, Backlog, Selected for Development, Reopened"
+    auto_statuses: str = "To Do, Todo, Open, New, Backlog, Selected for Development, Reopened"
     auto_sprint: bool = True
     model: str = "auto"  # which Claude model works on an issue: rated per issue, or always this one
     ask_questions: bool = True  # ask the reporter, on the ticket, what only they can say (expected behaviour)

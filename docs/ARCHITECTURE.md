@@ -66,7 +66,7 @@ ShadowDev/
 │   │   ├── logs.py        Live logs tab: a terminal of the developer's working runs (static/logs.js, GET /logs/live)
 │   │   ├── runs.py        Run issues tab, and Recent runs tab (search, filters, pages)
 │   │   ├── projects.py    Projects tab: projects to join, webhook help
-│   │   ├── accounts.py    Accounts tab: Jira, GitHub, Claude, Slack
+│   │   ├── accounts.py    Accounts tab: Jira, code hosts, Claude, other AIs, Slack, other chats
 │   │   ├── settings.py    Settings tab: timing and limits, pause, delete account
 │   │   ├── activity.py    Activity tab: sign-ins and changes to the account, search, filters and pages
 │   │   ├── commands.py    Slack commands tab: the developer's messages to themselves and how each ended
@@ -76,7 +76,13 @@ ShadowDev/
 │   │   ├── assets/        logo.jpg (inlined as a data: URI by components.LOGO)
 │   │   └── static/        style.css and the scripts (inlined with the page's CSP nonce); app.js moves
 │   │                      between the signed-in pages and sends their forms without reloading
-│   ├── clients/           atlassian.py (Jira OAuth sign-in), jira.py, github.py, slack.py, rest.py,
+│   ├── clients/           atlassian.py (Jira OAuth sign-in), jira.py, slack.py, rest.py,
+│   │                      github.py, gitlab.py, bitbucket.py, bitbucket_dc.py, azure.py, gitea.py (code hosts,
+│   │                      answering alike; forges.py picks one by host)
+│   │                      oauth.py (sign-in at the other trackers and Teams), repo_issues.py (GitHub, GitLab, Gitea),
+│   │                      linear.py, azure_boards.py (issue trackers answering as jira.py; trackers.py picks one by site)
+│   │                      mattermost.py, teams.py (chats answering as slack.py; messengers.py picks one)
+│   │                      chat.py (Teams, Discord, Google Chat webhooks), ai.py (OpenAI-compatible APIs)
 │   │                      refusals.py (tokens a platform keeps refusing are not sent again)
 │   │                      desktop.py (notifications on this computer's desktop)
 │   └── automation/        working on one issue
@@ -86,7 +92,8 @@ ShadowDev/
 │       ├── prompts.py     what Claude is asked, and checks that its answers are usable
 │       ├── guidance.py    the instruction files each repo keeps for AI tools
 │       ├── verify.py      sandboxed setup/test commands, JUnit results, base-branch baselines
-│       ├── agent.py       headless Claude Code session, as the developer
+│       ├── agent.py       headless Claude Code session, as the developer; hands another AI's account to api_agent.py
+│       ├── api_agent.py   the same session with another AI, through its API; its file tools are toolbox.py, run in the sandbox
 │       ├── assistant.py   Claude reading a Slack message to themselves: what it asks for, and the answer (text only, no tools)
 │       ├── limits.py      the Claude account's usage limits and daily cap: holding runs, waiting for a reset
 │       ├── rules.py       release branches, fix versions, urgency by Jira priority
@@ -161,6 +168,15 @@ the project and the developer afresh and calls `automation.pipeline.process_issu
   in one transaction). Encrypt anything secret with `db.encrypt`.
 - **A setting**: a field on `Config` in `config.py`, read in `Config.from_env`, and a line in
   `.env.example`.
+- **A code host**: a client in `clients/` with `GitHub`'s methods and answers, in `forges.CLIENTS`; its name, repo paths and
+  page addresses in `models/forge.py`; who its tokens sign in to git as in `gitops.USERS`.
+- **An AI provider** with an OpenAI-compatible API: its name and address in `models/ai.py`.
+- **An issue tracker**: a client with `Jira`'s methods and answers (`clients/tracker.py` has what they share), in
+  `trackers.CLIENTS`; its name, site and issue addresses in `models/tracker.py`, its OAuth flow in `clients/oauth.FLOWS`. A search
+  is a `tracker.Query`: its JQL, and the same in parts.
+- **A chat that is read**: a client with `Slack`'s methods and answers, in `clients/messengers.py`; its channels' and members' IDs
+  in `models/messenger.py`, told apart from every other chat's.
+- **A chat webhook**: its hosts in `models/chat.py`, its message format in `clients/chat.py`.
 - **A pipeline step**: `automation/pipeline.py` for the order of steps, `prompts.py` for what Claude
   is asked, `verify.py` for anything that runs commands, `workspace.py` for a run's folders and the
   self-heal loop (shared with reviews), `gitops.py` for git, `sandbox.py` for what runs in the sandbox.
@@ -195,6 +211,9 @@ make test T=tests.test_server_runs.RunsWebTest.test_stop_button   # one test
   body over the cap is refused. `tests/test_membership.py` covers leaving a project (ownership handed on, or refused
   for the only member). `tests/test_run_queue.py` covers what ends a run's job and a job that never started.
   `tests/test_review_requests.py` covers the Slack asks, and that a long message is matched in bounded time.
+- `tests/test_forges.py` covers repo addresses and the other code hosts' clients, `tests/test_trackers.py` the issue trackers beside
+  Jira, `tests/test_messengers.py` Mattermost and Teams, `tests/test_chat.py` the chat webhooks, and
+  `tests/test_api_agent.py` another AI's session, against a provider faked on a local server and the real sandbox.
 - `tests/test_server_mcp.py` covers the MCP server over HTTP: the token (shown once, kept as a hash, replaced, revoked, expiring, a legacy token without expiry),
   the Bearer check, the Origin check and the body cap, the JSON-RPC protocol (negotiation, notifications, errors), the
   tools' schemas and output, their caps and secret hiding, and that one developer's token sees only their own runs.

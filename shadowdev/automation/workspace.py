@@ -111,27 +111,34 @@ def model_name(model: str | None, effort: str | None) -> str:
     return (model or "default") + (f" ({effort})" if effort else "")
 
 
+def shown_model(claude: ClaudeSession) -> str:
+    """The model a session works with now, as the developer reads it."""
+    api = getattr(claude, "api", None)  # a stand-in session has none
+    return api.model_for(claude.model) if api else model_name(claude.model, claude.effort)
+
+
 def step_up(claude: ClaudeSession) -> bool:
     """Give the session the next stronger model (it keeps its conversation). False when it
-    already has the strongest: the Claude account's default."""
+    already has the strongest: the Claude account's default (another AI's account has one or two)."""
+    before = shown_model(claude)
     tiers = list(MODELS.values())  # weakest first
     at = tiers.index((claude.model, claude.effort)) if (claude.model, claude.effort) in tiers else len(tiers) - 1
     if at == len(tiers) - 1:
         return False
     claude.model, claude.effort = tiers[at + 1]
-    return True
+    return shown_model(claude) != before
 
 
 def escalating(claude: ClaudeSession, on_model: Callable[[str], None], label: str) -> Callable[[], bool]:
     """Reports the session's model to `on_model`, and returns stronger(): what the model could not
     do, the next stronger one tries. False when there is none."""
-    models = [model_name(claude.model, claude.effort)]
+    models = [shown_model(claude)]
     on_model(models[0])
 
     def stronger() -> bool:
         if not step_up(claude):
             return False
-        models.append(model_name(claude.model, claude.effort))
+        models.append(shown_model(claude))
         on_model(" → ".join(models))
         log.info("%s: %s could not do it; continuing with %s", label, models[-2], models[-1])
         return True

@@ -92,9 +92,10 @@ def dry_run_actor(user: User, project: Project) -> Actor:
     if actor:
         return dataclasses.replace(actor, mode="all")
     jira = next((a for a in user.jira_accounts if a.can_reach(project.cloud_id)), None)
-    if not (jira and user.github_accounts and user.claude_accounts):
+    github = next((g for g in user.github_accounts if g.host == project.host), None)
+    if not (jira and github and user.claude_accounts):
         raise SystemExit(f"{user.display_name} has not connected Claude and GitHub on the ShadowDev page yet")
-    return Actor(user.id, user.display_name, jira.account_id, user.github_accounts[0], user.claude_accounts[0], "all", {})
+    return Actor(user.id, user.display_name, jira.account_id, github, user.claude_accounts[0], "all", {})
 
 
 def dry_run(cfg: Config, users: UserRepository, projects: ProjectRepository, project_name: str | None,

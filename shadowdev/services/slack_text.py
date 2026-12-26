@@ -3,11 +3,11 @@ Pure text work: no I/O."""
 import re
 
 from ..clients.slack import escape, link, link_issues
+from ..models.forge import PR_URL_RE, as_slug, pr_url
 from ..models.project import Project
 
 KEY_RE = re.compile(r"(?<![A-Za-z0-9_|/-])[A-Z][A-Z0-9_]+-[0-9]+(?![0-9>])")
-PR_RE = re.compile(r"(?<![\w/.|-])([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([0-9]{1,9})\b")
-PR_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/([0-9]{1,9})\b")
+PR_RE = re.compile(r"(?<![\w/.|-])((?:[A-Za-z0-9_.-]{1,100}/){1,10}[A-Za-z0-9_.-]{1,100})#([0-9]{1,9})\b")
 
 
 def pretty(text: str, projects: list[Project]) -> str:
@@ -25,8 +25,8 @@ def pretty(text: str, projects: list[Project]) -> str:
     repos = {r.github.lower(): r.github for p in projects for r in p.repos}
 
     def pull(match: re.Match) -> str:
-        github = repos.get(match.group(1).lower())
+        github = repos.get(as_slug(match.group(1)).lower())
         if not github:
             return match.group(0)
-        return link(f"https://github.com/{github}/pull/{match.group(2)}", f"{github}#{match.group(2)}")
+        return link(pr_url(github, match.group(2)), f"{github}#{match.group(2)}")
     return PR_RE.sub(pull, PR_URL_RE.sub(pull, text))

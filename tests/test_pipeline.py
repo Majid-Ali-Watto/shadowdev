@@ -218,6 +218,35 @@ class PipelineTest(unittest.TestCase):
         workspaces = list(self.cfg.worktree_root.iterdir()) if self.cfg.worktree_root.exists() else []
         return workspaces + transcripts
 
+    def test_another_ai_does_the_same_run_through_its_api(self):
+        from shadowdev.models import ai
+        from tests.test_api_agent import ANSWER, Provider, call, says
+
+        def model(body):
+            schema = body["tools"][-1]["function"]["parameters"]["properties"]
+            if "issues" in schema:
+                return says(call(ANSWER, repos=["app"], files=["app/calc.py"], assumptions=[], issues=[
+                    {"key": "PROJ-1", "analysis": "add() subtracts instead of adding, so every total is wrong.", "questions": [],
+                     "developer_questions": []}]))
+            if "tests" in schema:
+                return says(call(ANSWER, tests=["app/test_add.py"], reason=""))
+            if "findings" in schema:
+                return says(call(ANSWER, findings=[], merge_order=[], order_reason=""))
+            if body["messages"][-1]["role"] == "user":
+                return says(call("Write", file_path="app/calc.py", content=RIGHT_FIX),
+                            call("Write", file_path="app/test_add.py", content=NEW_TEST))
+            return says(call(ANSWER, summary="Changed add() to use + instead of -, and added a test for it."))
+        Provider(self).answers = [model]
+        self.actor = dataclasses.replace(self.actor, claude=ClaudeAccount(1, "mine", "sk-local-0123456789", "abc", provider="local",
+                                                                          options=ai.Options("big")))
+        models = []
+        with self.local_github():
+            status, message = pipeline.process_issues(["PROJ-1"], self.project, self.actor, self.cfg, self.jira, self.github,
+                                                      on_model=models.append)
+        self.assertEqual((status, models), ("done", ["big"]), message)
+        self.assertEqual(sh(self.app_origin, "git", "show", "PROJ-1:calc.py") + "\n", RIGHT_FIX)
+        self.assertEqual(self.code_left_on_server(), [])
+
     def test_fixes_bug_after_self_heal_and_opens_pr_as_the_developer(self):
         status, message = self.run_pipeline([WRONG_FIX, RIGHT_FIX])
         self.assertEqual(status, "done")
@@ -563,7 +592,7 @@ class PipelineTest(unittest.TestCase):
         slack = mock.Mock()
         slack.post.return_value = "111.222"
         for module in (pipeline, review):
-            patcher = mock.patch.object(module, "Slack", return_value=slack)
+            patcher = mock.patch.object(module, "messenger", return_value=slack)
             patcher.start()
             self.addCleanup(patcher.stop)
         return slack
@@ -722,7 +751,7 @@ class PipelineTest(unittest.TestCase):
             label = "fake"
 
             def __init__(self, cwd, env, **kw):
-                self.cwd = cwd
+                self.cwd, self.model, self.effort = cwd, None, None
 
             def ask(self, prompt, tools, schema):
                 test.review_prompt, test.review_tools = prompt, tools

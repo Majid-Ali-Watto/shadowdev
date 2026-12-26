@@ -9,6 +9,7 @@ import sqlite3
 from datetime import UTC, datetime
 
 from ..automation.rules import ISSUE_KEY_RE
+from ..models.forge import PR_URL_RE
 from ..models.run import STATUSES, phase
 from ..models.user import User
 from ..repositories.mcp_tokens import DAYS, DEFAULT_DAYS, McpTokenRepository
@@ -22,8 +23,7 @@ DEFAULT_LIST, MAX_LIST = 20, 50  # runs listed by list_runs
 SUMMARY_CHARS, DETAIL_CHARS = 160, 300  # of a run's message, in a list and in one run
 STEP_CHARS = 120
 REF_CHARS = 64  # a run reference: a run ID, a Jira issue key, or a PR as owner/repo#number
-PR_REF_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]{1,9}")  # a run for a PR: its issue_key
-PR_URL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+")
+PR_REF_RE = re.compile(r"(?:[A-Za-z0-9_.-]+/){1,10}[A-Za-z0-9_.-]+#[0-9]{1,9}")  # a run for a PR: its issue_key
 RUN_ID_RE = re.compile(r"[0-9]{1,18}")
 
 STATUS_KEYS = list(STATUSES)  # the Recent runs filter's keys: active, question, waiting, done, failed, stopped, skipped
@@ -98,9 +98,9 @@ def _clip(text: str, chars: int) -> str:
 
 
 def _pull_requests(row: sqlite3.Row) -> list[str]:
-    """The GitHub PR links of the run: the ones it kept for its review request, and those its message names."""
+    """The PR links of the run: the ones it kept for its review request, and those its message names."""
     urls = [p.get("url") for p in json.loads(row["prs"] or "[]") if isinstance(p, dict)]
-    urls += PR_URL_RE.findall(row["message"] or "")
+    urls += (m.group(0) for m in PR_URL_RE.finditer(row["message"] or ""))
     return list(dict.fromkeys(u for u in urls if isinstance(u, str) and PR_URL_RE.fullmatch(u)))
 
 

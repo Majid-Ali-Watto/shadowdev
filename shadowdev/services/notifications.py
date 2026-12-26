@@ -6,12 +6,15 @@ import logging
 import time
 
 from ..automation.pipeline import decision_message, email_developer
+from ..clients.chat import Webhook
+from ..clients.messengers import messenger
 from ..clients.rest import HTTPError
-from ..clients.slack import Slack, link_issues
 from ..clients.slack import escape as slack_escape
+from ..clients.slack import link_issues
 from ..config import Config
 from ..models.project import Project
 from ..models.release import StatusRule
+from ..models.tracker import issue_url
 from ..models.user import MAX_TESTS, User, address_key
 from ..repositories.projects import ProjectRepository
 from ..repositories.users import UserRepository
@@ -23,7 +26,7 @@ from .releases import missing_message
 log = logging.getLogger("shadowdev")
 
 COOLDOWN_SECONDS = 30  # between two test messages of one developer in one project
-WAYS = {"slack": "Slack message", "email": "email"}
+WAYS = {"slack": "chat message", "email": "email"}
 
 
 class NotificationTests:
@@ -41,9 +44,9 @@ class NotificationTests:
             raise UserError("Join the project first.")
         actor = user.actor(project.id)
         if not actor:
-            raise UserError("Choose this project's GitHub and Claude accounts first, and save.")
-        if way == "slack" and not user.slack:
-            raise UserError("Connect Slack on the Accounts tab first.")
+            raise UserError("Choose this project's code host and AI accounts first, and save.")
+        if way == "slack" and not (user.slack or user.chat):
+            raise UserError("Connect Slack or another chat on the Accounts tab first.")
         if way == "email" and not self.cfg.smtp:
             raise UserError("This server sends no email: its .env needs SMTP_HOST.")
         if way == "email" and not actor.email:
@@ -58,10 +61,14 @@ class NotificationTests:
         subject, slack_text, text, html = sample(project, n)
         if way == "slack":
             try:
-                Slack(user.slack.token).post(user.slack.user_id, slack_text)
+                if user.slack:
+                    messenger(user.slack).post(user.slack.user_id, slack_text)
+                else:
+                    Webhook(user.chat.url).post(slack_text)
             except HTTPError as e:
-                log.warning("%s: could not send %s a test Slack message: %s", project.name, user.display_name, e)
-                raise UserError("Slack refused the message: reconnect Slack on the Accounts tab?") from None
+                log.warning("%s: could not send %s a test chat message: %s", project.name, user.display_name, e)
+                raise UserError(f"{user.slack.where} refused the message: connect it again on the Accounts tab?" if user.slack else
+                                "Your chat refused the message: save its webhook again on the Accounts tab?") from None
         elif not email_developer(actor, self.cfg, subject, text, project.name, html):
             raise UserError("The email could not be sent: the server log says why.")
         sent = dict(sub.tests_sent)
@@ -90,6 +97,6 @@ def sample(project: Project, n: int) -> tuple[str, str, str, str]:
                             "Run it again with both, or keep to the front end?"],
                   keys[4]: ["Keep the old endpoint for older app versions, or remove it with this fix?"]})
     subject, text = decision_message(questions)
-    links = "\n\n" + "\n".join(f"{k}: {site}/browse/{k}" for k in questions)
+    links = "\n\n" + "\n".join(f"{k}: {issue_url(site, k)}" for k in questions)
     return (f"Test {n + 1} of {MAX_TESTS}: {subject}", f"{note}\n{link_issues(slack_escape(text), site, list(questions))}",
             f"{note}\n\n{text}{links}", emails.decision(questions, site, note))

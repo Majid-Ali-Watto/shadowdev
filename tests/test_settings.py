@@ -73,7 +73,7 @@ class SettingsTest(unittest.TestCase):
 
     def test_the_conditions_for_starting_by_itself(self):
         self.assertEqual((Settings().auto_statuses, Settings().auto_sprint),
-                         ("To Do, Open, Backlog, Selected for Development, Reopened", True))
+                         ("To Do, Todo, Open, New, Backlog, Selected for Development, Reopened", True))
         picked = settings.from_form({"auto_start": "on", "auto_statuses": " To Do ,  QA (ready) "})
         self.assertEqual((picked.auto_statuses, picked.auto_sprint), ("To Do , QA (ready)", False))
         for bad in ("To Do; DROP", "<b>", "x" * 201):

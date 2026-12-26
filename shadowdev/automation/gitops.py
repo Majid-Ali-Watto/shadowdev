@@ -1,4 +1,4 @@
-"""Git, as the developer: every remote operation (list branches, clone, push) uses their GitHub
+"""Git, as the developer: every remote operation (list branches, clone, push) uses their code host's
 token, handed to git by a credential helper from the environment, so it never appears in argv,
 URLs or git config. The server keeps no clones: each run clones what it needs and deletes it.
 
@@ -13,7 +13,7 @@ command the work tree is checked to be the same folder as when it was cloned, so
 replaced one stops the run instead of being committed from.
 
 A network that goes away (a laptop that slept, a dropped VPN) must not hold a run for good: a transfer
-that stalls is given up, every command has a time limit, and stopping the run kills what talks to GitHub."""
+that stalls is given up, every command has a time limit, and stopping the run kills what talks to the host."""
 import os
 import shutil
 import signal
@@ -23,14 +23,19 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..clients.forges import git_user
+from ..models import forge
 from .cancel import NEVER, CancelToken
 
 TOKEN_ENV = "SHADOWDEV_GIT_TOKEN"  # noqa: S105 (a variable's name, not a secret)
-# Answers only for https://github.com, so a rewritten URL can never send the token elsewhere.
+HOST_ENV, USER_ENV = "SHADOWDEV_GIT_HOST", "SHADOWDEV_GIT_USER"
+# Who a token signs in as. Bitbucket Data Center wants its owner's name (clients/forges.git_user).
+USERS = {"github": "x-access-token", "gitlab": "oauth2", "bitbucket": "x-token-auth", "azure": "pat", "gitea": "x-access-token"}
+# Answers only for https and the repo's own host, so a rewritten URL can never send the token elsewhere.
 CREDENTIAL_HELPER = (
     '!f() { test "$1" = get || exit 0; h=; p=; '
     'while IFS= read -r l && [ -n "$l" ]; do case "$l" in host=*) h="${l#host=}";; protocol=*) p="${l#protocol=}";; esac; done; '
-    f'[ "$p" = https ] && [ "$h" = github.com ] && printf "username=x-access-token\\npassword=%s\\n" "${TOKEN_ENV}"; }}; f'
+    f'[ "$p" = https ] && [ "$h" = "${HOST_ENV}" ] && printf "username=%s\\npassword=%s\\n" "${USER_ENV}" "${TOKEN_ENV}"; }}; f'
 )
 SAFE = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.ext.allow=never",
         "-c", "core.sshCommand=false", "-c", "credential.helper="]
@@ -125,9 +130,9 @@ def git(clone: Clone, *args: str, **how) -> str:
     return _run(_scoped(clone, list(args)), clone.path, **how)
 
 
-def _remote(token: str, *args: str, clone: Clone | None = None, cancel: CancelToken = NEVER,
+def _remote(owner_repo: str, token: str, *args: str, clone: Clone | None = None, cancel: CancelToken = NEVER,
             timeout: float | None = None) -> str:
-    """A git command that talks to GitHub, authenticated with the developer's token; on a clone when given,
+    """A git command that talks to the repo's host, authenticated with the developer's token; on a clone when given,
     stopped with its run. `cancel`: the run's token, for a command on no clone."""
     cmd = [*STALL, "-c", f"credential.helper={CREDENTIAL_HELPER}"]
     cwd = None
@@ -137,16 +142,20 @@ def _remote(token: str, *args: str, clone: Clone | None = None, cancel: CancelTo
         cwd, cancel = clone.path, clone.cancel
     else:
         cmd += list(args)
-    return _run(cmd, cwd, cancel=cancel, timeout=timeout, **{TOKEN_ENV: token})
+    host = forge.host_of(owner_repo)
+    if host not in forge.HOSTS:
+        raise RuntimeError(f"{host} is not a code host of this server (GIT_HOSTS)")
+    return _run(cmd, cwd, cancel=cancel, timeout=timeout,
+                **{TOKEN_ENV: token, HOST_ENV: host, USER_ENV: USERS.get(forge.HOSTS[host]) or git_user(host, token)})
 
 
 def repo_url(owner_repo: str) -> str:
-    return f"https://github.com/{owner_repo}.git"
+    return forge.clone_url(owner_repo)
 
 
 def remote_branches(owner_repo: str, token: str, prefix: str = "", cancel: CancelToken = NEVER) -> list[str]:
     pattern = [f"refs/heads/{prefix}*"] if prefix else []
-    out = _remote(token, "ls-remote", "--heads", repo_url(owner_repo), *pattern, cancel=cancel, timeout=LIST_SECONDS)
+    out = _remote(owner_repo, token, "ls-remote", "--heads", repo_url(owner_repo), *pattern, cancel=cancel, timeout=LIST_SECONDS)
     return [line.split("refs/heads/", 1)[1] for line in out.splitlines() if "refs/heads/" in line]
 
 
@@ -155,14 +164,14 @@ def remote_branch_exists(owner_repo: str, token: str, branch: str) -> bool:
 
 
 def remote_branch_sha(owner_repo: str, token: str, branch: str) -> str | None:
-    """The commit the branch is at on GitHub; None when there is no such branch."""
-    out = _remote(token, "ls-remote", "--heads", repo_url(owner_repo), f"refs/heads/{branch}", timeout=LIST_SECONDS)
+    """The commit the branch is at on its host; None when there is no such branch."""
+    out = _remote(owner_repo, token, "ls-remote", "--heads", repo_url(owner_repo), f"refs/heads/{branch}", timeout=LIST_SECONDS)
     return next((line.split("\t")[0] for line in out.splitlines() if line.endswith(f"refs/heads/{branch}")), None)
 
 
 def default_branch(owner_repo: str, token: str) -> str | None:
-    """The branch the repo's HEAD points to on GitHub, e.g. main."""
-    out = _remote(token, "ls-remote", "--symref", repo_url(owner_repo), "HEAD", timeout=LIST_SECONDS)
+    """The branch the repo's HEAD points to, e.g. main."""
+    out = _remote(owner_repo, token, "ls-remote", "--symref", repo_url(owner_repo), "HEAD", timeout=LIST_SECONDS)
     first = out.splitlines()[0] if out else ""
     return first.split("refs/heads/", 1)[1].split("\t")[0] if first.startswith("ref: refs/heads/") else None
 
@@ -181,7 +190,7 @@ def clone(owner_repo: str, branch: str, dest: Path, gitdir: Path, token: str, sh
     dest.parent.mkdir(parents=True, exist_ok=True)
     gitdir.parent.mkdir(parents=True, exist_ok=True)
     depth = ["--depth", "1"] if shallow else []
-    _remote(token, "clone", "--quiet", *depth, "--single-branch", "--no-tags", "--branch", branch,
+    _remote(owner_repo, token, "clone", "--quiet", *depth, "--single-branch", "--no-tags", "--branch", branch,
             "--separate-git-dir", str(gitdir), repo_url(owner_repo), str(dest), cancel=cancel)
     if (dest / ".git").is_file():  # the gitfile git wrote: not needed, the git dir is named explicitly
         (dest / ".git").unlink()
@@ -208,7 +217,7 @@ def start_merge(clone: Clone, owner_repo: str, base: str, token: str, name: str,
     """Merge the latest `base` into the clone's branch (a full clone), without committing: the merge
     is left for its conflicts to be resolved, then committed by commit_all. Returns (the commit of
     `base` merged, the files in conflict: none when git merged it all by itself)."""
-    _remote(token, "fetch", "--quiet", "--no-tags", repo_url(owner_repo), f"+refs/heads/{base}:refs/remotes/base/{base}",
+    _remote(owner_repo, token, "fetch", "--quiet", "--no-tags", repo_url(owner_repo), f"+refs/heads/{base}:refs/remotes/base/{base}",
             clone=clone)
     commit = git(clone, "rev-parse", f"refs/remotes/base/{base}")
     who = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}
@@ -229,7 +238,7 @@ def commit_all(clone: Clone, message: str, name: str, email: str) -> None:
 
 
 def push(clone: Clone, owner_repo: str, branch: str, token: str) -> None:
-    _remote(token, "push", repo_url(owner_repo), f"HEAD:refs/heads/{branch}", clone=clone)
+    _remote(owner_repo, token, "push", repo_url(owner_repo), f"HEAD:refs/heads/{branch}", clone=clone)
 
 
 def snapshot(clone: Clone, index_file: Path) -> str:

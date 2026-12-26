@@ -1,6 +1,6 @@
 """The SQLite database: schema, migrations, connections, and encryption of stored secrets.
 
-Developers' Jira (OAuth), GitHub, Claude and Slack tokens and the projects' webhook secrets are
+Developers' Jira (OAuth), GitHub, Claude and Slack tokens, chat webhooks and the projects' webhook secrets are
 encrypted with SHADOWDEV_SECRET_KEY (Fernet), so a copy of the database alone does not reveal
 them. The key can be replaced: SHADOWDEV_SECRET_KEY then lists the new key and the old one
 ("new,old"), the first encrypts and both decrypt, and `rotate` re-encrypts what is stored.
@@ -17,8 +17,9 @@ from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 COPY_DAYS = 7  # how long copies of the database are kept: backups, and the one of an upgraded v1 database
 # Every column encrypted with the key: (table, column).
 ENCRYPTED = (("jira_accounts", "access_token"), ("jira_accounts", "refresh_token"), ("github_accounts", "token"),
-             ("claude_accounts", "token"), ("slack_accounts", "token"), ("projects", "webhook_secret"))
-VERSION = 29  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
+             ("claude_accounts", "token"), ("slack_accounts", "token"), ("projects", "webhook_secret"),
+             ("chat_accounts", "url"), ("projects", "chat_webhook"))
+VERSION = 30  # PRAGMA user_version. 0 with a `users.jira_cloud_id` column: the single-site layout (v1)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (
@@ -73,6 +74,8 @@ CREATE TABLE IF NOT EXISTS claude_accounts (
     config_key TEXT NOT NULL UNIQUE,  -- its Claude config dir: data/claude/<config_key>
     lost       INTEGER NOT NULL DEFAULT 0,  -- Claude kept refusing the token (clients/refusals.py)
     daily_cap  REAL NOT NULL DEFAULT 0,  -- US dollars a day after which no new run starts on it; 0: none
+    provider   TEXT NOT NULL DEFAULT 'claude',  -- whose AI it is: models/ai.PROVIDERS, or an endpoint of the server's own
+    options    TEXT NOT NULL DEFAULT '{}',  -- JSON of another AI's account: {model, small_model, prices}
     UNIQUE (user_id, label)
 );
 CREATE TABLE IF NOT EXISTS claude_spend (  -- what its requests cost each day, as Claude reports it
@@ -87,7 +90,13 @@ CREATE TABLE IF NOT EXISTS slack_accounts (
     slack_user_id TEXT NOT NULL,
     team          TEXT NOT NULL,
     commands_seen TEXT NOT NULL DEFAULT '',  -- timestamp of the last message to themselves read for commands
-    lost          INTEGER NOT NULL DEFAULT 0  -- Slack kept refusing the token (clients/refusals.py)
+    lost          INTEGER NOT NULL DEFAULT 0,  -- Slack kept refusing the token (clients/refusals.py)
+    host          TEXT NOT NULL DEFAULT 'slack.com'  -- which chat it is: models/messenger.py
+);
+CREATE TABLE IF NOT EXISTS chat_accounts (  -- where a developer without Slack is written to: their own incoming webhook
+    user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE,
+    url     BLOB NOT NULL,  -- of Teams, Discord or Google Chat (clients/chat.py)
+    lost    INTEGER NOT NULL DEFAULT 0  -- its platform kept refusing it (clients/refusals.py)
 );
 CREATE TABLE IF NOT EXISTS projects (
     id               INTEGER PRIMARY KEY,
@@ -105,6 +114,7 @@ CREATE TABLE IF NOT EXISTS projects (
     fix_version_pick  TEXT NOT NULL DEFAULT 'highest',  -- models.project.FIX_VERSION_PICKS
     bug_types         TEXT NOT NULL DEFAULT '["Bug"]',  -- JSON list of Jira issue type names worked on as bugs
     task_types        TEXT NOT NULL DEFAULT '["Task", "Story", "Sub-task", "Subtask"]',  -- and as tasks
+    chat_webhook      BLOB,  -- incoming webhook of the team's Teams, Discord or Google Chat, for review requests
     UNIQUE (cloud_id, name)
 );
 CREATE TABLE IF NOT EXISTS project_keys (
@@ -328,6 +338,9 @@ ADDED_COLUMNS = (
     ("claude_accounts", "lost", "INTEGER NOT NULL DEFAULT 0"), ("slack_accounts", "lost", "INTEGER NOT NULL DEFAULT 0"),  # 26
     ("mcp_tokens", "expires", "REAL NOT NULL DEFAULT 0"),  # 28 (0: no expiry, as tokens made before it)
     ("claude_accounts", "daily_cap", "REAL NOT NULL DEFAULT 0"),  # 29
+    ("projects", "chat_webhook", "BLOB"), ("claude_accounts", "provider", "TEXT NOT NULL DEFAULT 'claude'"),
+    ("claude_accounts", "options", "TEXT NOT NULL DEFAULT '{}'"),
+    ("slack_accounts", "host", "TEXT NOT NULL DEFAULT 'slack.com'"),  # 30
 )
 # What schema 18 used when nothing was stored, written down by the upgrade to 19 (whose defaults
 # fit any team): the status rules of a project that never set them, and the statuses that start by
@@ -455,7 +468,8 @@ class Database:
             conn.execute("BEGIN IMMEDIATE")  # nothing is saved (a refreshed Jira token) between reading and writing
             try:
                 for table, column in ENCRYPTED:  # fixed names, above
-                    for rowid, value in conn.execute(f"SELECT rowid, {column} FROM {table}").fetchall():  # noqa: S608
+                    for rowid, value in conn.execute(f"SELECT rowid, {column} FROM {table} "  # noqa: S608
+                                                    f"WHERE {column} IS NOT NULL").fetchall():
                         try:
                             fresh = self._fernet.rotate(value)
                         except InvalidToken:

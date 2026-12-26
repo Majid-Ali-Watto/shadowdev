@@ -5,14 +5,23 @@ Claude accounts it should run with, and leave it.
 Only the owner can edit a project, and only while their GitHub account can push to all its repos:
 its setup/test commands run on every member's runs, so changing them needs the same access as
 changing the repos' own code."""
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from ..automation import gitops
-from ..clients.atlassian import AtlassianOAuth, JiraAccessLost, jira_client
+from ..clients.atlassian import AtlassianOAuth, JiraAccessLost
+from ..clients.forges import forge
 from ..clients.github import GitHub
+from ..clients.messengers import messenger
+from ..clients.refusals import REFUSALS
+from ..clients.refusals import key as credential
 from ..clients.rest import HTTPError
+from ..clients.trackers import jira_client
 from ..models import settings as automation
+from ..models.chat import kind_of
+from ..models.forge import host_of, name_of, parse_repo
+from ..models.messenger import MEMBER_RE, SLACK, channel_of
 from ..models.project import (
     BUG_TYPES,
     CUSTOM_FIELD_RE,
@@ -21,17 +30,15 @@ from ..models.project import (
     JIRA_PROJECT_RE,
     PROJECT_NAME_RE,
     REPO_NAME_RE,
-    SLACK_CHANNEL_RE,
-    SLACK_MEMBER_RE,
     TASK_TYPES,
     Project,
     Repo,
     default_repo_name,
-    parse_github,
 )
 from ..models.release import parse_rules
 from ..models.settings import Settings
-from ..models.user import MODES, Subscription, User
+from ..models.tracker import is_jira, key_of
+from ..models.user import MODES, Site, Subscription, User
 from ..repositories.projects import ProjectRepository, Taken
 from ..repositories.subscriptions import SoleMember
 from ..repositories.users import UserRepository
@@ -68,6 +75,8 @@ class ProjectForm:
     start_statuses: str = ""  # "To Do, In Progress"
     review_statuses: str = ""
     slack_channel: str = ""  # channel ID
+    chat_webhook: str = ""  # of Teams, Discord or Google Chat; empty: the one it has is kept
+    chat_webhook_remove: bool = False
     status_rules: str = ""  # one per line: "Ready for Release -> Done: fix version, parent"; empty: none
     uses_sprints: bool = True
     uses_fix_versions: bool = True
@@ -75,6 +84,24 @@ class ProjectForm:
     bug_types: str = ""  # "Bug, Defect"; empty: Bug
     task_types: str = ""  # "Task, Story"; empty: Task, Story, Sub-task
     repos: list[RepoForm] = field(default_factory=list)
+
+
+# What a project on another tracker gets when its owner gives no statuses: the first of these it has, else its first one. An
+# issue that was never moved to a status of its own for review is never taken for one sent back.
+STARTED = ("In Progress", "Active", "Doing", "Committed")
+IN_REVIEW = ("In Review", "Review", "Resolved", *STARTED)
+AZURE_TYPES = ("User Story", "Product Backlog Item", "Issue")  # work item types beside Jira's names
+
+
+def first_known(known: list[str], wanted: tuple[str, ...]) -> str:
+    names = {k.lower(): k for k in known}
+    return next((names[w.lower()] for w in wanted if w.lower() in names), known[0] if known else "Open")
+
+
+def project_keys(text: str, site: Site) -> list[str]:
+    """The keys (models/tracker.key_of) of another tracker's projects, typed by name; a name no key can stand for is ""."""
+    path = site.url.partition("//")[2].partition("/")[2].lower() + "/"
+    return [key_of(n[len(path):] if n.lower().startswith(path) else n) or "" for n in split_list(text)]
 
 
 def split_list(text: str) -> list[str]:
@@ -111,15 +138,42 @@ def unknown_statuses(known: list[str], typed: list[tuple[str, tuple[str, ...]]],
     return lines
 
 
-def slack_members(text: str, what: str) -> tuple[str, ...]:
+def member_finder(user: User):
+    """For slack_members: who a Mattermost username or a Teams work address is, asked as the developer; None in Slack, whose
+    people are given by their IDs."""
+    find = getattr(messenger(user.slack), "member", None) if user.slack and user.slack.host != SLACK else None
+
+    def found(name: str) -> str | None:
+        try:
+            return find(name)
+        except HTTPError:
+            return None
+    return found if find else None
+
+
+# What Slack IDs and the names of other chats look like: a name goes into an address of the chat's API.
+CHAT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}(?:@[A-Za-z0-9.-]{1,190})?")
+
+
+def slack_members(text: str, what: str, find=None) -> tuple[str, ...]:
     """Slack member IDs as typed or pasted: U012ABC, <@U012ABC>, <@U012ABC|name> or @U012ABC, in any
-    case, separated by spaces or commas. The error names what is not one."""
+    case, separated by spaces or commas; or the names `find` knows (member_finder). The error names what is not one."""
     typed = text.replace(",", " ").replace(";", " ").split()
-    members = tuple(dict.fromkeys(m.strip("<@>").split("|")[0].upper() for m in typed))
-    wrong = [m for m in typed if not SLACK_MEMBER_RE.match(m.strip("<@>").split("|")[0].upper())]
+    found = {}
+    for m in typed:
+        name = m.strip("<@>").split("|")[0]
+        if find and not MEMBER_RE.fullmatch(name):  # an ID, in capitals, is one it found before
+            found[m] = (find(name) if CHAT_NAME_RE.fullmatch(name) else None) or ""
+        else:
+            found[m] = name.upper()
+    members = tuple(dict.fromkeys(found.values()))
+    wrong = [m for m in typed if not MEMBER_RE.fullmatch(found[m])]
     if wrong or len(members) > MAX_REVIEWERS:
         problem = (f"{', '.join(repr(m) for m in wrong[:5])} {'is' if len(wrong) == 1 else 'are'} not a member ID"
                    if wrong else f"{len(members)} people; at most {MAX_REVIEWERS}")
+        if find:
+            raise UserError(f"{what}: {problem}. Give up to {MAX_REVIEWERS} people of your chat: @username in Mattermost, their work "
+                            "address in Teams.")
         raise UserError(f"{what}: {problem}. Give up to {MAX_REVIEWERS} Slack member IDs like U012ABC3DE (in Slack: "
                         "a person's profile → ⋮ → Copy member ID), not names.")
     return members
@@ -174,8 +228,12 @@ class ProjectService:
         name = " ".join(form.name.split())
         if not PROJECT_NAME_RE.match(name):
             raise UserError("Name the project: letters, digits, spaces, - _ and ., up to 60 characters.")
-        keys = [k.upper() for k in split_list(form.jira_keys)]
+        jira_site = is_jira(cloud_id)
+        keys = [k.upper() for k in split_list(form.jira_keys)] if jira_site else project_keys(form.jira_keys, site)
         if not keys or len(keys) > MAX_KEYS or not all(JIRA_PROJECT_RE.match(k) for k in keys):
+            if not jira_site:
+                raise UserError(f"Give the names of the repos (or teams, or projects) of {site.name} whose issues it handles, like "
+                                "market-fe, web: letters, digits, - _ . and spaces.")
             raise UserError("Jira projects: the keys of the Jira projects whose issues it handles, like MAR, MARS.")
         root_cause = form.root_cause_field.strip() or None
         if root_cause and not CUSTOM_FIELD_RE.match(root_cause):
@@ -193,21 +251,34 @@ class ProjectService:
         fix_version_pick = form.fix_version_pick or "next"
         if fix_version_pick not in FIX_VERSION_PICKS:
             raise UserError("Choose which fix version bugs get.")
-        channel = form.slack_channel.strip() or None
-        if channel and not SLACK_CHANNEL_RE.match(channel):
+        channel = channel_of(form.slack_channel)
+        if form.slack_channel.strip() and not channel:
             raise UserError("Slack channel: the channel's ID like C012ABC3DE (in Slack: the channel's details, at the "
-                            "bottom), or empty.")
+                            "bottom; in Mattermost: View Info), a Teams channel's link, or empty.")
+        find = member_finder(user)
+        webhook = "".join(form.chat_webhook.split())
+        if webhook and not kind_of(webhook):
+            raise UserError("Chat webhook: the https address of an incoming webhook of Microsoft Teams (Workflows), Discord or "
+                            "Google Chat, or empty.")
+        REFUSALS.forgive(credential(webhook))
+        if not webhook and existing and not form.chat_webhook_remove:
+            webhook = existing.chat_webhook
         github_account = user.github(form_id(form.github_account_id))
         if not github_account:
-            raise UserError("Choose your GitHub account that can push to the repos.")
+            raise UserError("Choose your code host account that can push to the repos.")
         rows = [r for r in form.repos if r.github.strip() or r.test.strip()]
         if not rows or len(rows) > MAX_REPOS:
             raise UserError(f"Add the project's repos: 1 to {MAX_REPOS}.")
         repos = []
         for row in rows:
-            owner_repo = parse_github(row.github)
+            owner_repo = parse_repo(row.github)
             if not owner_repo:
-                raise UserError(f"Repo {row.github.strip()!r}: give the GitHub repo as owner/name or its URL.")
+                raise UserError(f"Repo {row.github.strip()!r}: give the repo as its URL (or owner/name on GitHub), on a code "
+                                "host this server knows.")
+            if host_of(owner_repo) != github_account.host:
+                raise UserError(f"{owner_repo} is on {name_of(host_of(owner_repo))}, and {github_account.label} is a "
+                                f"{github_account.where} account. A project's repos are all on one host, that of the "
+                                "account they are checked with.")
             repo_name = row.name.strip().lower() or default_repo_name(owner_repo)
             if not REPO_NAME_RE.match(repo_name):
                 raise UserError(f"{owner_repo}: folder name {repo_name!r}: lowercase letters, digits, - and _.")
@@ -218,7 +289,7 @@ class ProjectService:
             if len(setup or "") > MAX_COMMAND_CHARS or len(test or "") > MAX_COMMAND_CHARS:
                 raise UserError(f"{owner_repo}: commands are limited to {MAX_COMMAND_CHARS} characters.")
             repos.append(Repo(repo_name, owner_repo, " ".join(row.description.split()), prefix, setup, test,
-                              slack_members(row.reviewers, f"{owner_repo}: reviewers")))
+                              slack_members(row.reviewers, f"{owner_repo}: reviewers", find)))
         if len({r.name for r in repos}) != len(repos) or len({r.github for r in repos}) != len(repos):
             raise UserError("Each repo, and its folder name, can be in the project only once.")
         for key in keys:
@@ -227,11 +298,16 @@ class ProjectService:
                 raise UserError(f"Jira project {key} is already handled by the project {other.name} on {site.name}.")
 
         jira_account, jira = self._jira_for(user, cloud_id)
-        github = GitHub(github_account.token)
+        github = forge(github_account.host, github_account.token)
         results = run_all([lambda k=k: self._jira_statuses(jira, k, site.name) for k in keys]
                           + [lambda r=r: self._push_problem(github, github_account.login, r.github) for r in repos])
         found, pushes = results[:len(keys)], results[len(keys):]
         problems = [p for p, _ in found if p] + [p for p in pushes if p]
+        if not problems and not jira_site:
+            known = list(dict.fromkeys(n for _, names in found for n in names))
+            start = start if form.start_statuses.strip() else (first_known(known, STARTED),)
+            review = review if form.review_statuses.strip() else (first_known(known, IN_REVIEW),)
+            task_types = task_types if form.task_types.strip() else (*TASK_TYPES, *AZURE_TYPES)
         if not problems:
             # Status rules are checked only as typed: the defaults matter only to members who switch the moves on.
             rule_statuses = tuple(s for r in status_rules for s in (r.from_status, r.to_status))
@@ -244,11 +320,13 @@ class ProjectService:
         infos = run_all([lambda r=r: github.repo(r.github) for r in repos if not r.description])
         described = iter(infos)
         repos = [r if r.description else Repo(r.name, r.github, (next(described) or {}).get("description")
-                                              or f"The {r.github.split('/')[1]} repository", r.release_prefix,
+                                              or f"The {r.github.rsplit('/', 1)[-1]} repository", r.release_prefix,
                                               r.setup, r.test, r.reviewers) for r in repos]
+        if not jira_site:  # fields and sprints of Jira's own
+            root_cause, status_rules, form.uses_sprints, form.uses_fix_versions = None, (), False, False
         project = Project(existing.id if existing else 0, name, existing.owner_id if existing else user.id, cloud_id,
                           site.url, frozenset(keys), root_cause, tuple(repos), start, review, channel, status_rules,
-                          form.uses_sprints, form.uses_fix_versions, fix_version_pick, bug_types, task_types)
+                          form.uses_sprints, form.uses_fix_versions, fix_version_pick, bug_types, task_types, webhook)
         try:
             pid = self.projects.save(project)
         except Taken as e:
@@ -266,7 +344,7 @@ class ProjectService:
         try:
             return None, jira.project_statuses(key)
         except HTTPError:
-            return f"Your Jira account cannot see Jira project {key} on {site}.", []
+            return f"Your account cannot see project {key} on {site}.", []
 
     def project_statuses(self, user: User, project_id: str) -> list[str]:
         """The statuses of a visible project's Jira projects, read with the developer's Jira account in
@@ -279,9 +357,10 @@ class ProjectService:
     def jira_statuses(self, user: User, cloud_id: str, jira_keys: str, jira_account_id: int | None = None) -> list[str]:
         """The statuses of these Jira projects (as typed, e.g. "MAR, MARS") on the site, suggested by the
         project editor and the automation settings. Best effort: what can't be read is left out."""
-        keys = [k for k in (k.upper() for k in split_list(jira_keys)) if JIRA_PROJECT_RE.match(k)][:MAX_KEYS]
-        if not keys or cloud_id not in user.sites:
+        if cloud_id not in user.sites:
             return []
+        typed = split_list(jira_keys) if is_jira(cloud_id) else project_keys(jira_keys, user.sites[cloud_id])
+        keys = [k for k in (k.upper() for k in typed) if JIRA_PROJECT_RE.match(k)][:MAX_KEYS]
         try:
             jira = self._jira_for(user, cloud_id, jira_account_id)[1]
         except UserError:
@@ -296,7 +375,7 @@ class ProjectService:
 
     @staticmethod
     def _push_problem(github: GitHub, login: str, owner_repo: str) -> str | None:
-        return None if github.can_push(owner_repo) else f"GitHub account {login} cannot push to {owner_repo}."
+        return None if github.can_push(owner_repo) else f"{name_of(host_of(owner_repo))} account {login} cannot push to {owner_repo}."
 
     def delete(self, user: User, project_id: str) -> None:
         project = self.owned_project(user, project_id)
@@ -306,7 +385,7 @@ class ProjectService:
 
     def webhook_secret(self, user: User, project: Project) -> str | None:
         """Shown to the owner, who sets up the Jira webhook."""
-        return self.projects.webhook_secret(project.id) if project.owner_id == user.id else None
+        return self.projects.webhook_secret(project.id) if project.owner_id == user.id and is_jira(project.cloud_id) else None
 
     def join(self, user: User, project_id: str, jira_account_id: str, github_account_id: str, claude_account_id: str,
              mode: str, base_branches: dict[str, str], settings: dict[str, str] | None = None) -> None:
@@ -319,7 +398,9 @@ class ProjectService:
         github_account = user.github(form_id(github_account_id))
         claude_account = user.claude(form_id(claude_account_id))
         if not github_account or not claude_account:
-            raise UserError("Choose the GitHub and the Claude account to work on this project with.")
+            raise UserError("Choose the code host and the AI account to work on this project with.")
+        if github_account.host != project.host:
+            raise UserError(f"The repos of {project.name} are on {name_of(project.host)}: choose an account there.")
         if mode not in MODES:
             raise UserError("Choose what to automate.")
         if settings is None:
@@ -336,7 +417,7 @@ class ProjectService:
                 if not gitops.valid_branch_name(branch):
                     raise UserError(f"{repo.name}: {branch!r} is not a branch name.")
                 bases[repo.name] = branch
-        github, token = GitHub(github_account.token), github_account.token
+        github, token = forge(github_account.host, github_account.token), github_account.token
         site = user.sites[project.cloud_id].name
 
         def branch_problem(repo: Repo) -> str | None:

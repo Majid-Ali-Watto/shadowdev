@@ -2,9 +2,11 @@
 import time
 
 from ..config import Config
+from ..models.forge import name_of
 from ..models.project import Project
 from ..models.release import ReleaseReport
 from ..models.settings import DAYS, MAX_BRANCH_PATTERNS, PARALLEL_RUNS_CHOICES, REMIND_HOURS_CHOICES, Settings
+from ..models.tracker import is_jira
 from ..models.user import MAX_TESTS, Subscription, User
 from .components import confirm, esc, options, tag
 
@@ -37,16 +39,16 @@ SWITCHES = (
                                                    "once your ticket has what the rule checks. Off: only from Check now"),
     )),
     ("Pull requests", (
-        ("slack_review_request", "Ask for review in Slack", "In the project's channel, mentioning the repos' reviewers"),
+        ("slack_review_request", "Ask for review in chat", "In the project's channel, mentioning the repos' reviewers, or through its webhook"),
         ("fix_review_comments", "Fix review comments", "Make the changes reviewers ask for on its PRs, and answer them"),
         ("fix_ci", "Fix failing CI", "Fix what makes its PRs' CI checks fail"),
         ("fix_conflicts", "Fix merge conflicts", "When its base branch moves on and a PR conflicts with it, merge it in, "
                                                  "resolve the conflicts and push once the tests pass (never a force push)"),
-        ("remind_reviewers", "Remind reviewers", "When a PR has no review a while after it was asked for in Slack, "
+        ("remind_reviewers", "Remind reviewers", "When a PR has no review a while after it was asked for in chat, "
                                                  "ask its reviewers again in that thread: at most once a day, 3 times"),
     )),
     ("Reviews for colleagues", (
-        ("review_for_me", "Review when asked in Slack", "When mentioned with a PR of the project in its channel"),
+        ("review_for_me", "Review when asked in chat", "When mentioned with a PR of the project in its channel"),
         ("review_approve", "Approve as me", "Approve a PR that needs no changes. Off: comment only"),
     )),
 )
@@ -57,7 +59,7 @@ PUBLISH_LABELS = (("pr", "Open a pull request"), ("draft", "Open a draft PR"), (
 PARALLEL_RUNS_LABELS = tuple((n, f"{n} at a time") for n in PARALLEL_RUNS_CHOICES)
 PRIORITY_LABELS = (("high", "High"), ("normal", "Normal"), ("low", "Low"))
 REMIND_HOURS_LABELS = tuple((h, f"After {h} hour{'' if h == '1' else 's'}") for h in REMIND_HOURS_CHOICES)
-NOTIFY_LABELS = (("slack", "In Slack"), ("email", "By email"), ("both", "Slack and email"), ("none", "Only on this page"))
+NOTIFY_LABELS = (("slack", "In chat"), ("email", "By email"), ("both", "Chat and email"), ("none", "Only on this page"))
 
 
 def projects_panel(cfg: Config, user: User, projects: list[Project], secrets: dict[int, str], hidden: str,
@@ -66,7 +68,7 @@ def projects_panel(cfg: Config, user: User, projects: list[Project], secrets: di
         '<section class="card"><p class="muted">No projects on your Jira sites yet. Add the first one.</p></section>'
     return f"""
 <div class="row intro"><p class="muted">The projects on your Jira sites. Join one with the accounts it should use:
-  your office GitHub and Claude for work, your personal ones for your own.</p>
+  your office code host and AI accounts for work, your personal ones for your own.</p>
   <a class="button" href="/project">Add a project</a></div>
 {cards}"""
 
@@ -88,10 +90,10 @@ def project_card(user: User, project: Project, hidden: str, secret: str | None, 
                  + webhook_help(project, secret, cfg))
     return f"""<section class="card">
   <div class="card-head"><h3>{esc(project.name)}</h3>{state}</div>
-  <p class="muted">Jira {esc(", ".join(sorted(project.jira_projects)))} on {esc(site)} · repos {esc(repos)}</p>
+  <p class="muted">{"Jira " if is_jira(project.cloud_id) else ""}{esc(", ".join(sorted(project.jira_projects)))} on {esc(site)} · repos {esc(repos)}</p>
   {owner}
   {_subscription_form(user, project, sub, hidden, _active_claude(user, sub, claude_usage), bool(cfg.smtp))}
-  {_release_checks(project, sub, hidden, bool(user.slack)) if sub else ""}
+  {_release_checks(project, sub, hidden, bool(user.slack or user.chat)) if sub else ""}
 </section>"""
 
 
@@ -103,13 +105,14 @@ def _active_claude(user: User, sub: Subscription | None, usage: dict[int, tuple[
         return ""
     held = lambda account: usage.get(account.id, ("", False))[1]
     if not held(own):
-        return f'<p class="hint active">Active Claude account: <b>{esc(own.label)}</b>.</p>'
-    other = next((a for a in user.claude_accounts if a.id != own.id and not held(a)), None) if sub.settings.switch_claude else None
+        return f'<p class="hint active">Active AI account: <b>{esc(own.label)}</b>.</p>'
+    other = next((a for a in user.claude_accounts if a.id != own.id and a.is_claude and not held(a)), None) \
+        if sub.settings.switch_claude and own.is_claude else None
     if other:
-        return (f'<p class="hint active">Active Claude account: <b>{esc(other.label)}</b>. {esc(own.label)} is at its limit: '
+        return (f'<p class="hint active">Active AI account: <b>{esc(other.label)}</b>. {esc(own.label)} is at its limit: '
                 f'{esc(usage[own.id][0])}.</p>')
     why = "your other Claude accounts are too" if sub.settings.switch_claude else "switching accounts is off"
-    return (f'<p class="hint active held">Active Claude account: none. <b>{esc(own.label)}</b> is at its limit: {esc(usage[own.id][0])}, '
+    return (f'<p class="hint active held">Active AI account: none. <b>{esc(own.label)}</b> is at its limit: {esc(usage[own.id][0])}, '
             f'and {why}. Runs wait for the reset.</p>')
 
 
@@ -121,8 +124,8 @@ def _subscription_form(user: User, project: Project, sub: Subscription | None, h
             for a in user.jira_accounts if a.can_reach(project.cloud_id)]
     jira_field = (f'<input type="hidden" name="jira_account_id" value="{esc(jira[0][0])}">' if len(jira) == 1 else
                   f'<label>Jira account <select name="jira_account_id">{options(jira, sub and sub.jira_account_id)}</select></label>')
-    github = [(g.id, f"{g.label} (@{g.login})") for g in user.github_accounts]
-    claude = [(c.id, c.label) for c in user.claude_accounts]
+    github = [(g.id, g.title) for g in user.github_accounts if g.host == project.host]
+    claude = [(c.id, c.label if c.is_claude else f"{c.label} ({c.where}: {c.options.model})") for c in user.claude_accounts]
     one = lambda items: items[0][0] if len(items) == 1 else None
     mode = sub.mode if sub else "bugs"
     modes = "".join(
@@ -140,15 +143,15 @@ def _subscription_form(user: User, project: Project, sub: Subscription | None, h
     return f"""<form method="post" action="/project/join">{hidden}<input type="hidden" name="project_id" value="{esc(project.id)}">
 {jira_field}
 <div class="grid">
-  <label>GitHub account <select name="github_account_id" required>{options(github, sub.github_account_id if sub else one(github), "Choose…")}</select></label>
-  <label>Claude account <select name="claude_account_id" required>{options(claude, sub.claude_account_id if sub else one(claude), "Choose…")}</select></label>
+  <label>{esc(name_of(project.host))} account <select name="github_account_id" required>{options(github, sub.github_account_id if sub else one(github), "Choose…")}</select></label>
+  <label>AI account <select name="claude_account_id" required>{options(claude, sub.claude_account_id if sub else one(claude), "Choose…")}</select></label>
 </div>
 {active}
 <div class="field"><span class="label">Automate</span><div class="choices">{modes}</div></div>
 <details class="more"><summary>Base branches</summary>
   <fieldset><legend>Work is branched from here and the PR goes into it</legend>{branches}</fieldset></details>
 {_settings_fields(sub.settings if sub else Settings(), project, mail, user.email_for(sub) if sub else ("", ""),
-                  bool(user.slack), sub)}
+                  bool(user.slack or user.chat), sub)}
 <div class="actions"><button{confirm(f"Save your settings for {project.name}?", "Runs that start from now on use them.", "Save", danger=False) if sub else ""}>{"Save" if sub else "Join"}</button>{leave}</div>
 </form>"""  # noqa: S608
 
@@ -157,7 +160,7 @@ def _settings_fields(settings: Settings, project: Project, mail: bool = False,
                      email: tuple[str, str] = ("", ""), slack: bool = False, sub: Subscription | None = None) -> str:
     """The automation switches of a subscription, each on or off, its two choices, and, under
     review_for_me, the repos whose PRs are reviewed for the developer. `email`: (address, where it is
-    from) emails go to now (User.email_for), and `slack`: the developer connected Slack, both shown
+    from) emails go to now (User.email_for), and `slack`: the developer connected Slack or another chat, both shown
     under Tell me."""
     def switch(name: str, label: str, detail: str) -> str:
         if not applies(name, project):  # kept as it is, for when the project's owner changes that
@@ -180,14 +183,14 @@ def _settings_fields(settings: Settings, project: Project, mail: bool = False,
     </div>"""
 
     how = (choice("model", "Claude model", "Chosen per issue: Haiku, Sonnet or the account's default, by how hard the "
-                  "issue is.", MODEL_LABELS)
+                  "issue is. With another AI: its small model for what Haiku would do, its model for the rest.", MODEL_LABELS)
            + choice("publish", "When a change passes the tests", "Only push the branch: you open the PR yourself, and the "
                     "ticket stays In Progress.", PUBLISH_LABELS)
            + choice("release_hours", "Check for complete tickets", "How often Move complete tickets (under Jira) "
                     "checks your tickets. Check now under Status rules runs it any time.", RELEASE_HOURS_LABELS,
                     " data-needs-release")
            + choice("remind_hours", "Remind reviewers", "How long a PR waits for its first review before Remind "
-                    "reviewers (under Pull requests) asks again in its Slack thread.", REMIND_HOURS_LABELS)
+                    "reviewers (under Pull requests) asks again in its thread.", REMIND_HOURS_LABELS)
            + choice("parallel_runs", "Runs at the same time", "Of this project's runs; more wait their turn. All your "
                     "projects together run at most what Runs at the same time on the Settings tab allows.",
                     PARALLEL_RUNS_LABELS)
@@ -200,7 +203,7 @@ def _settings_fields(settings: Settings, project: Project, mail: bool = False,
                      NOTIFY_LABELS)
             + choice("notify_failures", "Runs that failed", "A run that ended in failure, with why, and a token Jira, "
                      "GitHub, Slack or Claude kept refusing. Runs you stop yourself are not reported.", NOTIFY_LABELS))
-    missing = [w for w, ok in (("Slack is not connected: connect it on the Accounts tab", slack),
+    missing = [w for w, ok in (("no chat is connected: connect Slack or another on the Accounts tab", slack),
                                ("this server sends no email: its .env needs SMTP_HOST", mail)) if not ok]
     note = "; ".join(missing)
     tell_hint = f'<p class="hint">Everything is on this page too. {esc(note[:1].upper() + note[1:])}{"." if note else ""}</p>'
@@ -236,8 +239,8 @@ def _settings_fields(settings: Settings, project: Project, mail: bool = False,
       Run issues now starts any issue of yours.</p>{start}</fieldset>
   <fieldset class="settings how"><legend>Working hours</legend>
     <p class="hint">Runs work at any time. Outside these hours, what other people see waits for them: PRs open (with
-      their review request in Slack) once they begin, and so do comments on Jira tickets and GitHub PRs, and replies
-      and reminders to reviewers in Slack; a review you are asked for is still done, and answered in Slack with a
+      their review request in chat) once they begin, and so do comments on Jira tickets and PRs, and replies
+      and reminders to reviewers in chat; a review you are asked for is still done, and answered in chat with a
       reaction only. Messages to you are never held. Leave the times empty for any time.</p>
     {_work_hours(settings, project)}</fieldset>
   <fieldset class="settings how"><legend>Approve without review</legend>
@@ -304,12 +307,12 @@ def _release_checks(project: Project, sub: Subscription, hidden: str, slack: boo
 def _told(sub: Subscription, slack: bool) -> str:
     """How the developer hears what a held ticket misses, by their Tell me choice."""
     tells = sub.settings.tells
-    ways = [w for w, on in (("in Slack", tells("missing", "slack") and slack), ("by email", tells("missing", "email"))) if on]
+    ways = [w for w, on in (("in chat", tells("missing", "slack") and slack), ("by email", tells("missing", "email"))) if on]
     if ways:
         return f", and you are told {' and '.join(ways)} what it misses"
     if tells("missing", "slack"):
-        return ". Connect Slack on the Accounts tab, or choose email under Tell me, to hear what it misses"
-    return ". Choose Slack or email for Tickets not complete yet, under Tell me, to hear what it misses"
+        return ". Connect Slack or another chat on the Accounts tab, or choose email under Tell me, to hear what it misses"
+    return ". Choose chat or email for Tickets not complete yet, under Tell me, to hear what it misses"
 
 
 def _release_report(report: ReleaseReport | None) -> str:
@@ -335,7 +338,7 @@ def _test_buttons(sub: Subscription | None, slack: bool, mail: bool, address: st
       <div class="setting-text"><span class="label">Try it</span>
         <p class="hint">Sample messages with made-up tickets, {MAX_TESTS} of each, each a different kind. They go
           where your saved settings say: save changes first.</p></div>
-      <div class="actions">{button("slack", "Slack message", slack)}{button("email", "email", mail and bool(address))}</div>
+      <div class="actions">{button("slack", "chat message", slack)}{button("email", "email", mail and bool(address))}</div>
     </div>"""
 
 

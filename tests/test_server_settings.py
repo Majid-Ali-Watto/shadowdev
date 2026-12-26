@@ -116,7 +116,11 @@ class LimitsTest(Env):
         cfg = Config.from_env(env)
         self.assertEqual((cfg.jira_sites, cfg.webhook_secret), ((OFFICE.url, HOME.url), None))
         which.side_effect = lambda tool: None if tool == "claude" else "/usr/bin/" + tool
-        with self.assertRaisesRegex(SystemExit, "claude is not installed"):
+        with self.assertLogs("shadowdev", "WARNING") as logs:  # accounts of other AIs work without it
+            Config.from_env(env)
+        self.assertIn("Claude Code", logs.output[0])
+        which.side_effect = lambda tool: None if tool == "bwrap" else "/usr/bin/" + tool
+        with self.assertRaisesRegex(SystemExit, "bwrap is not installed"):
             Config.from_env(env)
         which.side_effect = None
         self.assertTrue(cfg.allows_site(HOME.url + "/"))

@@ -262,7 +262,7 @@ class RunQueueTest(QueueEnv):
         pool.start()
         self.wait_for(lambda: self.runs.recent(me)[0]["status"] == "skipped")
         self.assertEqual(seen, [])
-        self.assertIn("GitHub or Claude account was removed", self.runs.recent(me)[0]["message"])
+        self.assertIn("code host or AI account was removed", self.runs.recent(me)[0]["message"])
 
 
 class ClaudeLimitTest(QueueEnv):
@@ -310,7 +310,7 @@ class ClaudeLimitTest(QueueEnv):
         usage = accounts.AccountService(self.cfg, self.users, mock.Mock(), mock.Mock()).claude_usage(user)
         page = home_page(self.cfg, user, [self.market], {}, self.runs.search(me, RunFilter()), "csrf", "nonce",
                          claude_usage=usage)
-        self.assertIn(f"Active Claude account: <b>personal</b>. {ME} is at its limit: 98% of the 5-hour Claude limit is used",
+        self.assertIn(f"Active AI account: <b>personal</b>. {ME} is at its limit: 98% of the 5-hour Claude limit is used",
                       page)
         self.assertIn('<small class="usage"><span class="tag warn">at its limit</span> 98% of the 5-hour Claude limit is used',
                       page)  # on the Accounts tab
@@ -638,7 +638,7 @@ class FailureAlertTest(QueueEnv):
         self.slack = mock.Mock()
         self.account_slack = mock.Mock()  # tells of a token that is not used any more
         for module, slack in ((pipeline, self.slack), (account_checks, self.account_slack)):
-            patcher = mock.patch.object(module, "Slack", return_value=slack)
+            patcher = mock.patch.object(module, "messenger", return_value=slack)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -720,7 +720,7 @@ class FailureAlertTest(QueueEnv):
 
     def test_a_failure_github_still_accepts_the_token_of_marks_nothing(self):
         me = self.developer()
-        with mock.patch.object(account_checks, "GitHub") as gh:  # a 401 of Jira's, say: GitHub is asked
+        with mock.patch.object(account_checks, "forge") as gh:  # a 401 of Jira's, say: GitHub is asked
             run = self.run_one(lambda *a, **kw: ("failed", "Jira GET … -> 401"), me)
             gh.return_value.user.assert_called_once()
             gh.reset_mock()
@@ -1110,7 +1110,7 @@ class RunsWebTest(WebTest):
         self.runs.update(run_id, "done", "ok")
         self.runs.set_record(run_id, 125, 0.4321, 12, "10:00:00 MAR-1: Claude analysing\n10:01:00 <b>tests</b> pass")
         page = self.request("GET", "/")[2]
-        self.assertIn(f"Took: 2m05s · 12 Claude turns · $0.43 as Claude counts it · "
+        self.assertIn(f"Took: 2m05s · 12 AI turns · $0.43 at API prices · "
                       f'<a href="/runs/log?run={run_id}"', page)
         status, _, text = self.request("GET", f"/runs/log?run={run_id}")
         self.assertEqual((status, self.headers["Content-Type"], self.headers["X-Content-Type-Options"]),

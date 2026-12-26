@@ -6,6 +6,7 @@ import json
 import time
 
 from ..automation.limits import when
+from ..models.forge import pr_url
 from ..models.overview import OUTCOME_DAYS, Overview, pr_state
 from ..models.run import PHASES, phase
 from ..models.user import User
@@ -17,13 +18,15 @@ CLIP = 160  # characters of a run's message or question shown
 
 def account_problems(user: User) -> list[str]:
     """What stops runs sooner or later, and only the developer can mend (under Accounts)."""
-    problems = [f"Jira access of {a.display_name} was lost (expired or revoked): connect that account again under Accounts."
+    problems = [f"{a.where} access of {a.display_name} was lost (expired or revoked): connect that account again under Accounts."
                 for a in user.jira_accounts if a.lost]
     if user.slack and user.slack.lost:
-        problems.append(f"Slack kept refusing your token ({user.slack.team}): save a new one under Accounts.")
-    problems += [f"The GitHub {warning} ({g.label}): save a new token under Accounts."
+        problems.append(f"{user.slack.where} kept refusing your token ({user.slack.team}): save a new one under Accounts.")
+    if user.chat and user.chat.lost:
+        problems.append("Your chat webhook was refused: save a new one under Accounts.")
+    problems += [f"The {g.where} {warning} ({g.label}): save a new token under Accounts."
                  for g in user.github_accounts if (warning := g.expiry_warning())]
-    problems += [f"Claude kept refusing the token {c.label} (expired or revoked): save a new one under Accounts."
+    problems += [f"{c.where} kept refusing the token {c.label} (expired or revoked): save a new one under Accounts."
                  for c in user.claude_accounts if c.lost]
     return problems
 
@@ -99,7 +102,7 @@ def _tiles(o: Overview) -> str:
             + _tile("PRs in review", str(len(o.prs)), f"{attention} need attention" if attention else "none need attention")
             + _tile("Done, last 7 days", str(o.count("done")),
                     f'{o.count("failed")} failed · {o.count("question")} asked you')
-            + _tile("Claude, last 7 days", f"${o.cost:,.2f}", f"API price · {hours}h {minutes:02d}m worked")
+            + _tile("AI, last 7 days", f"${o.cost:,.2f}", f"API price · {hours}h {minutes:02d}m worked")
             + "</div>")
 
 
@@ -156,8 +159,8 @@ def _claude(o: Overview) -> str:
             meters += _bar("Daily cap", f"${account.spent:,.2f} of ${account.cap:,.2f}", account.spent / account.cap)
         accounts.append(f'<div class="acct">{esc(account.label)}{tag}</div>'
                         + (meters or '<p class="hint">Not known yet: it shows after this account\'s next request.</p>'))
-    body = "".join(accounts) or '<p class="muted">No Claude account connected. Add one under Accounts.</p>'
-    return f'<section class="card"><div class="card-head"><h3>Claude usage</h3></div>{body}</section>'
+    body = "".join(accounts) or '<p class="muted">No AI account connected. Add one under Accounts.</p>'
+    return f'<section class="card"><div class="card-head"><h3>AI usage</h3></div>{body}</section>'
 
 
 def _prs(o: Overview) -> str:
@@ -170,7 +173,7 @@ def _prs(o: Overview) -> str:
         state = (f'<span class="badge {esc(status)}">{"fixing" if status == "running" else esc(status)}</span>' if status
                  else f'<span class="tag {kind}">{"approved" if kind == "ok" else "waiting" if kind == "off" else "to fix"}</span>')
         reminded = f" · reminded {pr['reminders']}×" if pr["reminders"] else ""
-        rows.append(f'<tr><td><a class="mono" href="https://github.com/{esc(pr["github"])}/pull/{esc(pr["number"])}" '
+        rows.append(f'<tr><td><a class="mono" href="{esc(pr_url(pr["github"], pr["number"]))}" '
                     f'target="_blank" rel="noopener">{esc(name)}</a><small>{esc(pr["branch"])}</small></td>'
                     f'<td class="muted">{esc(words)}{reminded}</td>'
                     f'<td>{state}</td></tr>')
@@ -186,7 +189,7 @@ def _held(o: Overview) -> str:
         if h.branches:
             items.append(f'<li><span>Pull requests of {esc(", ".join(h.branches))}</span><span class="tag off">held</span></li>')
         if h.comments:
-            items.append(f'<li><span>{plural(h.comments, "comment")} on Jira and GitHub</span><span class="tag off">held</span></li>')
+            items.append(f'<li><span>{plural(h.comments, "comment")} on Jira and pull requests</span><span class="tag off">held</span></li>')
         if h.slack:
             items.append(f'<li><span>{h.slack} Slack {"reply" if h.slack == 1 else "replies"} to reviewers</span><span class="tag off">held</span></li>')
         groups.append(f'<p class="hint">{esc(h.project)}: your hours begin {esc(when(h.starts))}. These go out then.</p>'

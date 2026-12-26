@@ -448,6 +448,17 @@ class SchemaAndUnreadableTokensTest(unittest.TestCase):
         self.me = add_developer(self.users, "acc-1")
         self.sara = add_developer(self.users, "acc-sara")
 
+    def test_upgrade_to_30_keeps_the_accounts_as_slack_and_claude(self):
+        self.users.save_slack(self.me, "xoxp-1", "U1", "T1")
+        with closing(sqlite3.connect(self.path)) as conn, conn:  # as schema 29 left it
+            for table, column in (("slack_accounts", "host"), ("claude_accounts", "provider"), ("claude_accounts", "options"),
+                                  ("projects", "chat_webhook")):
+                conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+            conn.execute("PRAGMA user_version = 29")
+        me = UserRepository(Database(self.path, self.key)).get(self.me)
+        self.assertEqual((me.slack.host, me.slack.token), ("slack.com", "xoxp-1"))
+        self.assertTrue(all(a.is_claude for a in me.claude_accounts))
+
     def test_a_failing_upgrade_leaves_the_database_at_its_old_version(self):
         from shadowdev.repositories import database
         with closing(sqlite3.connect(self.path)) as conn, conn:  # as schema 19 left it: no urgency column

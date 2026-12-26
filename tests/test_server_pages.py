@@ -140,7 +140,7 @@ class OverviewTest(unittest.TestCase):
         self.assertIn('<div class="k">PRs in review</div><div class="v">2</div>', panel)
         self.assertIn("marketplace: your hours begin", panel)
         self.assertIn("Pull requests of MAR-3", panel)
-        self.assertIn("1 comment on Jira and GitHub", panel)
+        self.assertIn("1 comment on Jira and pull requests", panel)
         self.assertIn("1 Slack reply to reviewers", panel)
         self.assertNotIn("secret", panel)  # what a held comment says is not shown
         self.assertIn('aria-valuenow="40" aria-label="5-hour limit"><i class="" style="width:40%">', panel)

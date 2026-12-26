@@ -5,14 +5,15 @@ import time
 
 from ..automation.rules import MAX_NOTE_CHARS
 from ..automation.timing import duration
+from ..models.forge import PR_URL_RE, as_slug, pr_url
 from ..models.project import Project
 from ..models.run import ACTIVE, KINDS, MAX_SEARCH, PAGE_SIZE, PHASES, RETRYABLE, STATUSES, RunPage, phase
+from ..models.tracker import issue_url
 from .components import confirm, csrf_field, esc, options, plural
 
 SHORT_MESSAGE = 90  # a longer message, or one with a model or note, folds to its first line until opened
 # Links in a run's message (escaped already): PRs, and where to open one by hand.
 URL_RE = re.compile(r"https://[A-Za-z0-9./_#?=%~+:-]+[A-Za-z0-9/_#=%~+-]")
-PR_URL_RE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 
 
 def example_keys(joined: list[Project]) -> tuple[str, str]:
@@ -56,7 +57,7 @@ def runs_panel(max_parallel_runs: int, joined: list[Project], csrf: str, answeri
   <textarea name="note" maxlength="{MAX_NOTE_CHARS}" placeholder="Don't change the API.&#10;{k}-123: the bug is in the checkout total, not the cart."{" autofocus" if asked else ""}>{esc(note)}</textarea></label>
 {_repo_pick(joined, answering)}
 <div class="grid">
-  <label>Review request in Slack<span class="sub">One lists every PR by repo</span><select name="message">
+  <label>Review request in chat<span class="sub">One lists every PR by repo</span><select name="message">
     <option value="one" selected>One message for all issues</option><option value="each">A message for each issue</option>
   </select></label>
 </div>
@@ -247,9 +248,9 @@ def _took(run) -> str:
         return ""
     parts = [duration(run["seconds"])] if run["seconds"] else []
     if run["turns"]:
-        parts.append(plural(run["turns"], "Claude turn"))
+        parts.append(plural(run["turns"], "AI turn"))
     if run["cost"]:
-        parts.append(f"${run['cost']:.2f} as Claude counts it")
+        parts.append(f"${run['cost']:.2f} at API prices")
     log = (f'<a href="/runs/log?run={esc(run["id"])}" target="_blank" rel="noopener">Log</a>' if run["has_log"] else "")
     return f'<small>Took: {esc(" · ".join(parts))}{" · " if parts and log else ""}{log}</small>'
 
@@ -267,7 +268,7 @@ def _linked(message: str) -> str:
         url = m.group(0)
         pr = PR_URL_RE.fullmatch(url)
         return (f'<a href="{url}" target="_blank" rel="noopener">'
-                f'{f"{pr.group(1)}#{pr.group(2)}" if pr else url}</a>')
+                f'{f"{as_slug(pr.group(1))}#{pr.group(2)}" if pr else url}</a>')
     return URL_RE.sub(link, esc(message))
 
 
@@ -285,10 +286,10 @@ def _extra(run, column: str, what: str) -> str:
 def _issue_links(run) -> str:
     if "#" in run["issue_key"]:  # work on a pull request: acme/fe#12
         repo, _, number = run["issue_key"].partition("#")
-        return f'<a href="https://github.com/{esc(repo)}/pull/{esc(number)}" target="_blank" rel="noopener">{esc(run["issue_key"])}</a>'
+        return f'<a href="{esc(pr_url(repo, number))}" target="_blank" rel="noopener">{esc(run["issue_key"])}</a>'
     if not run["site_url"]:
         return esc(run["issue_key"])
-    return ", ".join(f'<a href="{esc(run["site_url"])}/browse/{esc(k)}" target="_blank" rel="noopener">{esc(k)}</a>'
+    return ", ".join(f'<a href="{esc(issue_url(run["site_url"], k))}" target="_blank" rel="noopener">{esc(k)}</a>'
                      for k in run["issue_key"].split(", "))
 
 

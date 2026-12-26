@@ -9,8 +9,9 @@ from urllib.parse import parse_qs, urlsplit
 from shadowdev.app import build_app
 from shadowdev.clients.jira import Jira
 from shadowdev.config import Config
-from shadowdev.models import limits
+from shadowdev.models import limits, tracker
 from shadowdev.models.limits import Limits
+from shadowdev.models.user import Site
 from shadowdev.services import poller
 from tests.helpers import add_developer, add_project, join, make_cfg
 
@@ -108,6 +109,20 @@ class PollerTest(unittest.TestCase):
         self.queued.clear()
         with self.assertLogs("shadowdev", "WARNING"):
             self.assertEqual(self.app.poller.poll(time.time() + 16 * 60), 1)
+
+    def test_other_trackers_are_always_polled(self):
+        hub = tracker.Tracker("github", "github.com", "acme")
+        site, account = Site(hub.cloud_id, hub.url, hub.name), hub.account_id(7)
+        add_developer(self.app.users, account, sites=(site,), github=None, claude=None, user_id=self.me)
+        web = add_project(self.app.projects, self.me, "web", ["MARKET_FE"], site=site)
+        join(self.app.users, self.me, web, account, github_login=ME, claude_label=ME)
+        self.app.users.set_limits(self.me, Limits())  # polling off: only Jira has webhooks to do without it
+        self.found[account] = [{**issue("MARKET_FE-3", assignee=account, status="Open"), "key": "MARKET_FE-3"}]
+        self.app.poller.poll()
+        self.assertEqual(self.queued, [("web", ["MARKET_FE-3"], self.me)])
+        (query,) = [jql for who, jql in self.jqls if who == account]
+        self.assertEqual((query.projects, query.mine, query.minutes), (("MARKET_FE",), True, 15))
+        self.assertNotIn(ME, [who for who, _ in self.jqls])
 
     def test_each_developer_polls_at_their_own_interval_or_not_at_all(self):
         self.app.users.set_limits(self.me, Limits(jira_polling=True, jira_poll_minutes=5))

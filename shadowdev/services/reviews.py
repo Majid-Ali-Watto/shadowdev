@@ -34,10 +34,13 @@ from ..automation.review import (
     review_state,
     waiting_threads,
 )
+from ..clients.forges import forge
 from ..clients.github import GitHub
+from ..clients.messengers import messenger
 from ..clients.rest import HTTPError
-from ..clients.slack import Slack, link
+from ..clients.slack import link
 from ..config import Config
+from ..models.forge import pr_url
 from ..models.limits import Limits
 from ..models.project import Project
 from ..models.user import User
@@ -160,7 +163,7 @@ class ReviewWatcher:
                  or (settings.fix_ci and row["ci_rounds"] < MAX_CI_ROUNDS))
         if not repo or not (fixes or remind):  # nothing it could do: GitHub is not even asked
             return
-        github = GitHub(actor.github.token)
+        github = forge(actor.github.host, actor.github.token)
         state, threads = github.review_threads(row["github"], row["number"])
         if state != "OPEN":  # merged or closed: how it went is kept, and there is nothing more to watch
             return self.reviews.close_pr(row["id"], state == "MERGED", project.name)
@@ -184,8 +187,8 @@ class ReviewWatcher:
         """Whether a PR's reviewers are due a reminder, if nobody has reviewed it: it was asked for in
         Slack the developer's hours ago, and they were not reminded in the last day, nor too often. Only
         within the developer's working hours: one due outside them is due once they begin."""
-        if not (settings.remind_reviewers and user.slack and row["slack_ts"] and row["reminders"] < MAX_REMINDERS
-                and settings.at_work(now)):
+        if not (settings.remind_reviewers and user.slack and user.slack.is_on(row["slack_channel"]) and row["slack_ts"]
+                and row["reminders"] < MAX_REMINDERS and settings.at_work(now)):
             return False
         try:
             asked = float(row["slack_ts"])  # a Slack message's timestamp: when it was posted
@@ -205,10 +208,10 @@ class ReviewWatcher:
     def _remind(self, user: User, channel: str, ts: str, rows: list, now: float) -> None:
         """One reply in the thread that asked for review of these PRs, mentioning their reviewers."""
         reviewers = " ".join(dict.fromkeys(f"<@{m}>" for _, repo in rows for m in repo.reviewers))
-        prs = [f"• {link('https://github.com/{}/pull/{}'.format(row['github'], row['number']))}" for row, _ in rows]
+        prs = [f"• {link(pr_url(row['github'], row['number']))}" for row, _ in rows]
         ask = f"{reviewers} A gentle reminder: {'this PR is' if len(rows) == 1 else 'these PRs are'} still waiting for a review."
         try:
-            Slack(user.slack.token).post(channel, "\n".join([ask.lstrip(), *prs, "Thanks"]), ts)
+            messenger(user.slack).post(channel, "\n".join([ask.lstrip(), *prs, "Thanks"]), ts)
         finally:  # posted or not, not tried again before tomorrow
             for row, _ in rows:
                 self.reviews.pr_reminded(row["id"], now)
@@ -300,11 +303,12 @@ class ReviewWatcher:
         for user in slack.values():
             if user.slack:
                 for p in self.projects.on_sites(list(user.sites)):
-                    if p.slack_channel and _reviews_for(user, p.id):
+                    if user.slack.is_on(p.slack_channel) and _reviews_for(user, p.id):
                         _guarded(f"reading the Slack channel of {p.name} for {user.display_name}", self._read_channel, user, p, now)
         for row in self.reviews.in_state("commented", "failed"):
             user = slack.get(row["user_id"])
-            if user and user.slack and row["rounds"] < MAX_ROUNDS and _reviews_for(user, row["project_id"]):
+            if user and user.slack and user.slack.is_on(row["channel"]) and row["rounds"] < MAX_ROUNDS \
+                    and _reviews_for(user, row["project_id"]):
                 _guarded(f"reading the Slack thread of {row['github']}#{row['number']}", self._read_thread, row, user)
         for row in self.reviews.in_state("requested"):  # asked in Slack: started as Slack is read
             user = slack.get(row["user_id"])
@@ -319,7 +323,7 @@ class ReviewWatcher:
         seen = self.users.subscriptions.slack_seen(user.id, project.id)
         if not seen:  # the first look: only what is said from now on counts
             return self.users.subscriptions.mark_slack_seen(user.id, project.id, f"{now:.6f}")
-        slack, channel = Slack(user.slack.token), project.slack_channel
+        slack, channel = messenger(user.slack), project.slack_channel
         new = []  # all read before any is acted on: if Slack fails halfway, the next look reads them again
         recent = slack.history(channel, RECENT_MESSAGES)
         for message in recent:
@@ -351,7 +355,7 @@ class ReviewWatcher:
 
     def _read_thread(self, row, user: User) -> None:
         """Asked again in the thread of an earlier review: by mentioning the developer, or with words."""
-        for reply in Slack(user.slack.token).replies(row["channel"], row["ts"], row["last_ts"]):
+        for reply in messenger(user.slack).replies(row["channel"], row["ts"], row["last_ts"]):
             text = str(reply.get("text") or "")
             if reply.get("user") != user.slack.user_id and (f"<@{user.slack.user_id}>" in text or asks_again(text)):
                 self.reviews.request(user.id, row["project_id"], row["github"], row["number"], row["channel"], row["ts"],
@@ -367,9 +371,9 @@ class ReviewWatcher:
         number, thread, result = row["number"], (row["channel"], row["ts"]), {}
 
         def work(project, actor, cfg, github, cancel, on_model):
-            if not actor.slack:
-                return "skipped", "your Slack account was removed"
-            slack, me = Slack(actor.slack.token), actor.slack.user_id
+            if not (actor.slack and actor.slack.is_on(row["channel"])):
+                return "skipped", "the chat account you were asked in was removed"
+            slack, me = messenger(actor.slack), actor.slack.user_id
             asking = slack.message(row["channel"], row["ts"], row["last_ts"])
             colleague = asking and claimed_by(asking, me, row["github"], number)
             if not colleague and row["last_ts"] != row["ts"]:
@@ -393,7 +397,7 @@ class ReviewWatcher:
         # so the Claude account's usage limits don't hold it.
         actor, claude = user.actor(project.id), True
         if actor.settings.approves_some_unreviewed:
-            pr = GitHub(actor.github.token).pr(repo.github, number)
+            pr = forge(actor.github.host, actor.github.token).pr(repo.github, number)
             claude = not actor.settings.approves_unreviewed(pr["head"]["ref"], pr["base"]["ref"])
         if self.queue.submit(project, [f"{row['github']}#{number}"], user.id, work=work, after=after, claude=claude) is None:
             log.info("%s#%d: review queued for %s", row["github"], number, user.display_name)
@@ -402,13 +406,13 @@ class ReviewWatcher:
     def _react(self, row, user: User) -> None:
         """The reaction on the message that asked for the review: 👀 while any of the PRs it asked
         the developer about waits or is reviewed; once none does, how they went."""
-        if not user.slack:
+        if not (user.slack and user.slack.is_on(row["channel"])):
             return
         states = [s for s in self.reviews.asked_with(user.id, row["channel"], row["last_ts"]) if s != "closed"]
         done = "requested" not in states
         outcome = (None if not done or not states else ALL_APPROVED if set(states) == {"approved"}
                    else SOME_FAILED if "failed" in states else SOME_COMMENTED)
-        slack, channel, ts = Slack(user.slack.token), row["channel"], row["last_ts"]
+        slack, channel, ts = messenger(user.slack), row["channel"], row["last_ts"]
         try:  # a token without reactions:write (connected before they were used) only misses the reactions
             slack.react(channel, ts, REVIEWING, on=not done)
             if outcome:

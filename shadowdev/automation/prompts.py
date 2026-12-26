@@ -10,7 +10,7 @@ from pathlib import Path
 from ..models.issue import Issue
 from ..models.project import Repo
 from . import rules
-from .agent import ClaudeSession
+from .agent import API_ACCOUNT, ClaudeSession
 from .guidance import COPY_DIR, Entry
 from .verify import Checkout
 
@@ -22,7 +22,8 @@ MAX_ANALYSIS_CHARS = 1200  # a root cause or plan is a few sentences, read on th
 MAX_DIFF_CHARS = 200_000  # of the diffs in one prompt
 # Credentials: never written to Jira, GitHub or Slack. Claude's own token and the other Claude accounts'
 # are checked by value (ask_usable); the GitHub and Slack tokens by their shape.
-SECRET_RE = re.compile(r"sk-ant-|gh[pousr]_|github_pat_|xox[abpr]-")
+SECRET_RE = re.compile(r"sk-(?:ant|proj|or|svcacct)-|gh[pousr]_|github_pat_|xox[abpr]-|glpat-|gsk_[A-Za-z0-9]{20}|xai-[A-Za-z0-9]{20}")
+MIN_SECRET = 8  # a shorter key ("none", for a server that wants none) is only a word
 CLAUDE_TOKEN_VARIABLES = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
 
 CHANGE_SCHEMA = {
@@ -123,6 +124,7 @@ def ask_usable(claude: ClaudeSession, prompt: str, tools: str, schema: dict,
     answer as `check` cleaned it. An answer holding a credential is unusable whatever `check` says."""
     envs = (getattr(claude, "env", {}), *getattr(claude, "spares", []))  # a stand-in session has none
     secrets = tuple(env[k] for env in envs for k in CLAUDE_TOKEN_VARIABLES if env.get(k))
+    secrets += tuple(env[API_ACCOUNT].token for env in envs if env.get(API_ACCOUNT) and len(env[API_ACCOUNT].token) >= MIN_SECRET)
     for attempt in range(1, ANSWER_ATTEMPTS + 1):
         result = claude.ask(prompt, tools, schema)
         cleaned, problem = check(result)
