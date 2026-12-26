@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from shutil import which
 from unittest import mock
 from urllib.parse import urlencode
 
@@ -148,6 +149,8 @@ class WebTest(Env):
                    mock.patch.object(project_service, "jira_client", return_value=self.jira),
                    mock.patch.object(runs, "jira_client", return_value=self.jira),
                    mock.patch.object(accounts, "check_token"),
+                   mock.patch.object(accounts.shutil, "which", lambda tool, *a, **kw: "/bin/claude" if tool == "claude"
+                                     else which(tool, *a, **kw)),  # as if installed: CI has none
                    mock.patch.object(project_service.gitops, "remote_branch_exists", lambda owner_repo, token, b: b == "develop")]
         for p in patches:
             p.start()

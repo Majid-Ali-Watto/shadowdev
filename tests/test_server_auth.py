@@ -39,6 +39,15 @@ class CommandTest(WebTest):
             self.run_command("rotate-key")
 
 
+class ClaudeTest(WebTest):
+    def test_without_claude_code_its_accounts_are_refused_with_the_reason(self):
+        self.sign_in()
+        with mock.patch.object(accounts.shutil, "which", return_value=None):
+            page = self.request("POST", "/claude", {"csrf": self.csrf(), "claude_token": "sk-ant-oat01-x"})[2]
+        self.assertIn("Claude Code, which is not installed on this computer", page)
+        self.assertEqual(self.me().claude_accounts, ())
+
+
 class OpenTest(WebTest):
     def test_a_link_opens_the_page_once(self):
         page = self.request("GET", "/")[2]
