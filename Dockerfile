@@ -7,9 +7,9 @@
 # a browser for its tests) gets a FROM shadowdev image of its own with those added.
 
 # Base images by tag and digest: a tag can be moved to other content, a digest can't.
-FROM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node
+FROM node:22.24.0-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS node
 
-FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.12.16-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 
 # git, the sandbox, prlimit (util-linux), what tools fetching over https need, and the time zones
 # developers' working hours are in (tzdata).
