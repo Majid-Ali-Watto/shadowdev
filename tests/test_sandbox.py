@@ -3,6 +3,7 @@ systemd when it can give a scope, and nothing when it can't), tmpfs sizes where 
 every caller passes the config (a sandbox is never skipped for lack of one)."""
 import dataclasses
 import http.server
+import json
 import os
 import subprocess
 import tempfile
@@ -156,13 +157,34 @@ class MachineTest(unittest.TestCase):
         proc.wait()
         proc.kill()  # again, once it ended: nothing
 
-    def test_without_pasta_a_command_runs_as_before_and_the_server_says_so(self):
+    def test_without_pasta_the_server_does_not_start_unless_that_was_chosen(self):
         with mock.patch.object(sandbox, "_pasta_works", return_value=False):
-            self.assertEqual(sandbox.wrap(["true"], self.cfg, [])[0], "bwrap")
-            self.assertEqual(self.run_in(self.CONNECT.format(self.service())), "reached")
-            with self.assertLogs("shadowdev", "WARNING") as logs:
+            with mock.patch.object(Path, "exists", return_value=False), self.assertRaisesRegex(SystemExit, "passt"):
                 sandbox.probe(self.cfg)
-        self.assertIn("install the package `passt`", logs.output[0])
+            sandbox.probe(dataclasses.replace(self.cfg, sandbox_host_ports=settings.ALL_PORTS))
+
+    def test_this_machines_other_networks_are_out_of_reach(self):
+        if not sandbox._pasta_works():
+            self.skipTest("pasta (the passt package) is not installed here, or may not run")
+        connect = ("python3 -c 'import socket\ntry: socket.create_connection((\"203.0.113.1\", 80), 5)\n"
+                   "except OSError as e: print(e.strerror)'; ip route del unreachable 203.0.113.0/24 2>/dev/null && echo removed")
+        with mock.patch.object(sandbox, "host_networks", return_value=["203.0.113.0/24", "2001:db8::/64"]):
+            self.assertEqual(self.run_in(connect), "No route to host")
+
+    def test_the_networks_are_those_of_its_bridges_and_its_own_addresses(self):
+        def address(ip, prefix, scope="global"):
+            return {"local": ip, "prefixlen": prefix, "scope": scope}
+        links = [{"ifname": "lo", "addr_info": [address("127.0.0.1", 8, "host")]},
+                 {"ifname": "wifi0", "addr_info": [address("192.168.1.7", 24), address("fe80::1", 64, "link")]},
+                 {"ifname": "docker0", "addr_info": [address("172.17.0.1", 16)]},
+                 {"ifname": "br0", "addr_info": [address("10.0.0.5", 24)]}]
+
+        def ip(argv, **_):
+            out = links if argv[-1] == "address" else [{"dst": "default", "dev": "br0"}] if "-4" in argv else []
+            return subprocess.CompletedProcess(argv, 0, json.dumps(out).encode())
+        with mock.patch.object(sandbox.subprocess, "run", ip), \
+                mock.patch.object(Path, "exists", lambda path: path.parts[-2] in ("docker0", "br0")):
+            self.assertEqual(sandbox.host_networks(), ["10.0.0.5/32", "172.17.0.0/16", "192.168.1.7/32"])
 
     def test_the_ports_come_from_the_environment(self):
         self.assertEqual(settings._ports(None), ())

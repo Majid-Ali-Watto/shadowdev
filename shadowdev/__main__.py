@@ -121,11 +121,13 @@ def main() -> None:
         audit_log.write(audit_log.entries(RunRepository(database(cfg)), args.since), args.way)
     elif args.command == "dry-run":
         from .app import database
+        from .automation import sandbox
         from .dryrun import dry_run
         from .repositories.projects import ProjectRepository
         from .repositories.users import UserRepository
 
         description = args.description_file.read_text() if args.description_file else args.description
+        sandbox.probe(cfg)
         db = database(cfg)
         dry_run(cfg, UserRepository(db), ProjectRepository(db), args.project, args.type, args.summary, description, args.note.strip())
     else:
@@ -135,7 +137,7 @@ def main() -> None:
 
         check_tools()
         write_to_files(cfg.data_dir / "logs")
-        sandbox.probe(cfg)  # logs which resource limits runs get
+        sandbox.probe(cfg)  # stops here when runs can't be isolated
         serve(cfg)
 
 

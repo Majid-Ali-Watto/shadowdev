@@ -130,7 +130,7 @@ flowchart LR
     Sandbox -. no access .-> S
 ```
 
-- **Sandboxed.** Claude and the tests can't see secrets, other runs, your logs or your home folder, nor, with `passt`, reach your machine's services.
+- **Sandboxed.** Claude and the tests can't see secrets, other runs, your logs or your home folder, nor reach your machine's services and containers.
 - **No code kept.** Clones and Claude's transcript are deleted when a run ends.
 - **Your issues only.** Assigned to you, checked against Jira before each run.
 - **Encrypted tokens.** Never shown back, never in a URL or log.

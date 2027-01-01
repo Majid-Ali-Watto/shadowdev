@@ -51,11 +51,11 @@ test commands (code Claude wrote) and Claude. It is an allowlist:
   (`sandbox.HIDDEN`): an administrator's account can read them, and a command could send them out
 - the internet stays open (npm, uv), and so does your local network. With nothing else visible, a run can
   only send out the code of repos its developer can read anyway
-- with `pasta` installed (the `passt` package), a command has a network of its own: this machine's
-  `localhost` services, ShadowDev among them, and the desktop session's abstract sockets (the X server,
-  D-Bus) are out of reach, except the ports in `SANDBOX_HOST_PORTS` (e.g. `5432,6379` for tests that use a
-  database here; `all` turns this off). Without it the server warns at startup, and commands can reach
-  them: install it, or run ShadowDev in Docker (INSTALL.md, step 1), where they have the container's network
+- a command has a network of its own (`pasta`, the `passt` package): this machine's `localhost` services,
+  ShadowDev among them, its Docker containers and virtual machines, and the desktop session's abstract sockets (the X
+  server, D-Bus) are out of reach, except the ports in `SANDBOX_HOST_PORTS` (e.g. `5432,6379` for tests that use a
+  database here; `all` turns this off). Without `pasta` the server doesn't start: install it, or run ShadowDev in
+  Docker (INSTALL.md, step 1), where commands have the container's network
 
 **What is pushed** passes one more check, in every flow that pushes (a run, review fixes, CI
 fixes, merges), whatever the tests say: a change that edits CI configuration (GitHub workflows and

@@ -7,7 +7,7 @@ Looking after ShadowDev on your computer. The first run, step by step, is [INSTA
 ## Requirements
 
 - **Linux** directly: Python 3.11+, git, [bubblewrap](https://github.com/containers/bubblewrap)
-  (`bwrap`), `pasta` (passt; optional: keeps runs off this machine's `localhost`), `prlimit` (util-linux), the [Claude Code](https://claude.com/claude-code) CLI (only accounts of another AI work without it), and
+  (`bwrap`), `pasta` (passt) and `ip` (iproute2), which keep runs off this machine's `localhost` and Docker containers, `prlimit` (util-linux), the [Claude Code](https://claude.com/claude-code) CLI (only accounts of another AI work without it), and
   [uv](https://docs.astral.sh/uv/) to install ShadowDev's one dependency, `cryptography`
 - **macOS, Windows, or Linux** in Docker: Docker Desktop (on Windows with WSL2), or Docker Engine
   with its compose plugin. The image brings all of the above, with node, npm and uv for the
@@ -198,7 +198,6 @@ stops with an error asking you to fix the test command.
 ShadowDev holds the tokens of your accounts, so the account and computer it runs on are part of its security:
 
 - [ ] Run it as your normal user, never root; `data/` and `worktrees/` are created `700`
-- [ ] Install `passt`, or run it in Docker, so tests can't reach the services on your `localhost`
 - [ ] Keep a copy of `data/secret.key` in your password manager, and `make backup` on a schedule, copied off the machine
 - [ ] Leave **Listens on** at `127.0.0.1`; a tunnel for Jira's webhooks is the only way in it needs
 - [ ] Disk encryption, a locked screen, and OS updates (bubblewrap, git, the kernel)

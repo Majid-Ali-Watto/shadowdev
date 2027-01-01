@@ -19,10 +19,11 @@ On macOS and Windows, ShadowDev runs in a Linux container that brings them along
 Running directly and running in Docker use the same `data/` folder, so you can switch later without losing anything
 (but never run both on one checkout at the same time).
 
-Running directly, install the `passt` package too (2A). A setup or test command is code shaped by whoever writes the
-issues, and by the packages it installs. With `passt`, or in Docker, it can't reach the services on your machine's
-`localhost` (a dev database, a local admin page) nor your desktop session's sockets, while npm, uv and the internet still
-work. Without either, it can. Tests that need a database on your machine: allow its port on the **Server** tab. With
+Running directly needs the `passt` package (2A). A setup or test command is code shaped by whoever writes the
+issues, and by the packages it installs. With `passt` it can't reach the services on your machine's `localhost` (a dev
+database, a local admin page), your Docker containers nor your desktop session's sockets, while npm, uv and the internet
+still work. Without it ShadowDev doesn't start; nor does it from the terminal of an editor installed as a snap (VS Code),
+where `passt` can't run. Tests that need a database on your machine: allow its port on the **Server** tab. With
 Docker, services you start listening on every address (`0.0.0.0`) can still be reached through Docker's network, so bind
 them to `127.0.0.1`.
 
@@ -44,9 +45,9 @@ For Debian, Ubuntu, Fedora, Arch and the like. Run it as a normal user, never as
 1. **Install what it runs with.**
 
    ```bash
-   sudo apt install git make bubblewrap passt util-linux python3  # Debian, Ubuntu
-   sudo dnf install git make bubblewrap passt util-linux python3  # Fedora
-   sudo pacman -S git make bubblewrap passt util-linux python     # Arch
+   sudo apt install git make bubblewrap passt iproute2 util-linux python3  # Debian, Ubuntu
+   sudo dnf install git make bubblewrap passt iproute util-linux python3  # Fedora
+   sudo pacman -S git make bubblewrap passt iproute2 util-linux python     # Arch
    curl -LsSf https://astral.sh/uv/install.sh | sh                # uv (installs Python packages)
    curl -fsSL https://claude.ai/install.sh | bash                 # the claude CLI
    ```

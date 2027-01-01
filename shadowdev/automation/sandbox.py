@@ -12,11 +12,13 @@ Built as an allowlist. Inside, a process sees:
 - none of ShadowDev's files: not the token database, its key or other runs' code
 - an allowlisted environment, so no secrets
 - a memory and process cap, when systemd can give one (see limits_prefix), and tmpfs sizes
-The internet stays available (npm, uv). With `pasta` (the passt package) installed, the sandbox has a
-network of its own: what listens on this machine (a dev database, an admin page, ShadowDev itself) can't be
-reached, but for the ports in SANDBOX_HOST_PORTS. Without it, it can.
+The internet stays available (npm, uv). `pasta` (the passt package) gives the sandbox a network of its own: what
+listens on this machine (a dev database, an admin page, ShadowDev itself) and its Docker containers can't be
+reached, but for the ports in SANDBOX_HOST_PORTS. Without it the server doesn't start (see probe).
 """
 import functools
+import ipaddress
+import json
 import logging
 import os
 import re
@@ -115,6 +117,32 @@ def pasta(ports: tuple[int, ...] = ()) -> list[str]:
             "-T", ",".join(map(str, ports)) or "none", "-U", "none", "--"]
 
 
+def host_networks() -> list[str]:
+    """Where this machine answers besides localhost, and what runs on it: the networks of its bridges (Docker's,
+    virtual machines') and its own addresses. Not the network of a bridge that leads to the internet."""
+    def ip(*args: str) -> list[dict]:
+        return json.loads(subprocess.run(["ip", "-j", *args], capture_output=True, check=True, timeout=20).stdout or "[]")
+
+    ways_out = {route.get("dev") for family in ("-4", "-6") for route in ip(family, "route", "show", "default")}
+    found = set()
+    for link in ip("address"):
+        name = link.get("ifname", "")
+        bridge = name not in ways_out and Path(f"/sys/class/net/{name}/bridge").exists()
+        for address in link.get("addr_info", ()):
+            if address.get("scope") == "global":
+                one = ipaddress.ip_interface(f"{address['local']}/{address['prefixlen']}")
+                found.add(str(one.network if bridge else ipaddress.ip_network(one.ip)))
+    return sorted(found)
+
+
+def _blocked() -> list[str]:
+    """The argv prefix that, as root in pasta's network, takes host_networks out of it before the sandbox starts, which
+    has no right to put them back. The command doesn't run when that fails."""
+    routes = [f"ip route add unreachable {n}" if ":" not in n
+              else f"{{ [ ! -e /proc/net/if_inet6 ] || ip -6 route add unreachable {n}; }}" for n in host_networks()]
+    return ["sh", "-c", " && ".join([*routes, 'exec "$@"']), "sh"]
+
+
 # Inside pasta the user is root, which some tools refuse (Postgres, Chromium): the sandbox makes it the user again.
 def _as_user() -> list[str]:
     return ["--unshare-user", "--uid", str(os.getuid()), "--gid", str(os.getgid())]
@@ -123,12 +151,12 @@ def _as_user() -> list[str]:
 @functools.cache
 def _pasta_works() -> bool:
     """Whether a sandbox can have its own network here: pasta is installed, and may run bwrap. Checked once."""
-    if not shutil.which("pasta"):
+    if not (shutil.which("pasta") and shutil.which("ip")):
         return False
     try:
-        return subprocess.run([*pasta(), "bwrap", "--ro-bind", "/", "/", *_as_user(), "--", "true"],
+        return subprocess.run([*pasta(), *_blocked(), "bwrap", "--ro-bind", "/", "/", *_as_user(), "--", "true"],
                               capture_output=True, timeout=20).returncode == 0
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return False
 
 
@@ -175,7 +203,7 @@ def wrap(argv: list[str], cfg: Config, writable: list[Path], readonly: list[tupl
     home = Path.home()
     hidden = [p for p in (*HIDDEN, *_others_homes(home)) if os.path.isdir(p) and not os.path.islink(p)]
     isolated = own_network(cfg)
-    args = [*(pasta(cfg.sandbox_host_ports) if isolated else []),
+    args = [*([*pasta(cfg.sandbox_host_ports), *_blocked()] if isolated else []),
             "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
             *_tmpfs("/tmp", cfg), "--tmpfs", "/run", *(a for p in hidden for a in _tmpfs(p, cfg)),  # noqa: S108
             *_tmpfs(str(home), cfg), *(_as_user() if isolated else []),
@@ -255,7 +283,8 @@ def limits_prefix(cfg: Config) -> list[str]:
 
 
 def probe(cfg: Config) -> None:
-    """At startup: one log line saying which limits commands get."""
+    """At startup: log lines saying which limits commands get. Without a network of their own it stops here, unless
+    that was chosen (SANDBOX_HOST_PORTS=all) or this is a container, whose network is not the machine's."""
     if not (cfg.sandbox_memory_mb or cfg.sandbox_tasks_max):
         log.info("sandbox: no memory or process limit for commands (SANDBOX_MEMORY_MB, SANDBOX_TASKS_MAX are 0)")
     elif limits_prefix(cfg):
@@ -267,9 +296,14 @@ def probe(cfg: Config) -> None:
         log.info("sandbox: this bwrap has no --size: tmpfs sizes are not capped")
     if own_network(cfg):
         ports = ", ".join(map(str, cfg.sandbox_host_ports))
-        log.info("sandbox: commands and Claude can't reach this machine's localhost%s", f", except port {ports}" if ports else "")
+        log.info("sandbox: commands and Claude can't reach this machine's localhost or Docker containers%s",
+                 f", except port {ports}" if ports else "")
     elif cfg.sandbox_host_ports == ALL_PORTS:
         log.info("sandbox: commands can reach this machine's localhost (SANDBOX_HOST_PORTS=all)")
+    elif Path("/.dockerenv").exists():
+        log.info("sandbox: commands can reach this container's localhost, and what its network reaches")
     else:
-        log.warning("sandbox: commands can reach the services on this machine's localhost; install the package `passt` "
-                    "to stop that (in Docker, only the container's are reached)")
+        raise SystemExit("The sandbox can't keep commands off this machine's network, so nothing was started. Install the "
+                         "packages `passt` and `iproute2`; if they are installed, start ShadowDev from its icon or a normal "
+                         "terminal (pasta can't run in the terminal of an editor installed as a snap, like VS Code). To run "
+                         "without this protection, set SANDBOX_HOST_PORTS to all on the Server tab.")
