@@ -47,4 +47,5 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "shadowdev/views/*" = ["E501"]  # HTML templates: splitting a line of markup can change the page
+"evals/*" = ["S608"]  # made-up code with a hole in it, for a reviewer to find
 "tests/*" = ["S101", "S105", "S106", "S107", "B008"]  # test fixtures: fake secrets, asserts, frozen defaults

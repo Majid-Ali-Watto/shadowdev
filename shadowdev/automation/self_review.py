@@ -58,7 +58,9 @@ def review_change(session: Callable[..., ClaudeSession], claude: ClaudeSession, 
         return Reviewed(to_ship, summary)
     names = [c.repo.name for c in checkouts]
     diffs = {c.repo.name: change_diff(c, scratch) for c in to_ship}
-    reviewer = session(model=claude.model, effort=claude.effort)  # not anchored on the conversation that wrote it
+    # A conversation of its own, not anchored on the one that wrote the change. With the same kinds of answers, Claude
+    # takes what comes before the conversation (its tools and instructions) from the cache.
+    reviewer = session(model=claude.model, effort=claude.effort, answers=getattr(claude, "answers", None))
     with timings.step("Claude self-review"):
         found = ask_usable(reviewer, self_review_prompt(issues, analyses, checkouts, diffs, own, across, guides),
                            READ_ONLY_TOOLS, self_review_schema(names, across), self_review_check(names, across),

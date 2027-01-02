@@ -111,11 +111,12 @@ def reviewed_by_others(pr: dict, reviews: list[dict], threads: list[dict], login
 
 
 def _session(workspace, envs: list[dict], label: str, cfg: Config, cancel: CancelToken, on_model: Callable[[str], None],
-             model: str | None = None, effort: str | None = None) -> tuple[ClaudeSession, Callable[[], bool]]:
+             model: str | None = None, effort: str | None = None,
+             answers: dict[str, dict] | None = None) -> tuple[ClaudeSession, Callable[[], bool]]:
     """The Claude session that changes a PR's code (standard model to start with, escalating when it can't
     do a change) and its stronger() escalation, as heal() takes it."""
     claude = ClaudeSession(workspace, envs[0], label=label, cfg=cfg, cancel=cancel, model=model, effort=effort,
-                           spares=envs[1:])
+                           spares=envs[1:], answers=answers)
     return claude, escalating(claude, on_model, label)
 
 
@@ -147,10 +148,12 @@ def address_review(repo: Repo, number: int, branch: str, slack: tuple[str, str] 
                 clone = gitops.clone(repo.github, branch, worktree, gits / repo.name, token, cancel=cancel)
             checkout = Checkout(label, repo, branch, gitops.head(clone), clone, cancel=cancel)
             model, effort = MODELS["standard"]
-            claude, stronger = _session(workspace, envs, label, cfg, cancel, on_model, model, effort)
+            fix = fix_schema(threads)
+            claude, stronger = _session(workspace, envs, label, cfg, cancel, on_model, model, effort,
+                                        {"fix": fix, "change": CHANGE_SCHEMA})
             with timings.step("Claude change"):
                 result = ask_usable(claude, fix_prompt(repo, number, threads, guidance.find(clone, repo.name)), EDIT_TOOLS,
-                                    fix_schema(threads), fix_check(threads), "summary")
+                                    fix, fix_check(threads), "summary")
             answers = {t["id"]: t for t in result["threads"]}
             to_ship, summary, failures = heal(claude, [checkout], scratch, cfg, label, timings, cancel, result["summary"],
                                               stronger)

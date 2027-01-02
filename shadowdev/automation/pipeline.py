@@ -79,6 +79,7 @@ from .prompts import (
     regression_prompt,
     regression_retry_prompt,
     reopened_text,
+    self_review_schema,
     summary_check,
     triage_prompt,
 )
@@ -626,12 +627,15 @@ def _work(issues: list[Issue], skipped: list[str], branch: str, targets: list[tu
             model, effort = choose_model(session, issues, note, label)
     else:  # the developer chose the model for every issue
         model, effort = FIXED_MODELS[settings.model]
-    claude = session(model=model, effort=effort)
-    stronger = escalating(claude, on_model, label)
-    log.info("%s: Claude analysing", label)
     may_ask = (settings.ask_questions and settings.jira_comments and not note
                and all(rules.questions_asked(i.fields, i.me) < rules.MAX_QUESTION_ROUNDS for i in issues))
     may_ask_developer = settings.ask_developer and not note  # the note of the next run is their answer
+    analysis = analysis_schema(issues, project.repos, may_ask, may_ask_developer)
+    review = self_review_schema([c.repo.name for c in checkouts], settings.match_apis and len(checkouts) > 1)
+    claude = session(model=model, effort=effort, answers={"analysis": analysis, "change": CHANGE_SCHEMA,
+                                                          "proof": REGRESSION_SCHEMA, "review": review})
+    stronger = escalating(claude, on_model, label)
+    log.info("%s: Claude analysing", label)
     again = reopened_text(branch, sorted(continued)) if reopened else ""
     result = _saved_analysis(saved, issues, checkouts, label)  # a run resumed after its analysis uses it again
     reused = result is not None
@@ -640,7 +644,7 @@ def _work(issues: list[Issue], skipped: list[str], branch: str, targets: list[tu
             answered = {i.key: asked[i.key] for i in issues if i.key in asked} if note else {}
             result = ask_usable(claude, analysis_prompt(issues, checkouts, note, may_ask, again, guides, may_ask_developer,
                                                         answered, only),
-                                READ_ONLY_TOOLS, analysis_schema(issues, project.repos, may_ask, may_ask_developer),
+                                READ_ONLY_TOOLS, analysis,
                                 lambda r: analysis_check(r, [i.key for i in issues], [c.repo.name for c in checkouts]),
                                 "analysis")
     plan = _plan(result, issues, may_ask, may_ask_developer)

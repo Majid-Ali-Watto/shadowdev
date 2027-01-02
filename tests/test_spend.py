@@ -1,6 +1,7 @@
 """The daily cap on what a Claude account spends (automation/limits.Spend): counted per request, kept in the
 database apart from the runs, and holding new runs until midnight."""
 import json
+import os
 import stat
 import tempfile
 import time
@@ -12,9 +13,10 @@ from unittest import mock
 from cryptography.fernet import Fernet
 
 from shadowdev.app import build_app
-from shadowdev.automation import agent, limits
+from shadowdev.automation import agent, limits, runlog
 from shadowdev.automation.agent import ClaudeSession, claude_config_dir
 from shadowdev.automation.cancel import Cancelled, CancelToken
+from shadowdev.automation.sandbox import BUS_ENV
 from shadowdev.repositories.database import VERSION, Database
 from shadowdev.services.errors import UserError
 from shadowdev.views.accounts import accounts_panel
@@ -134,6 +136,30 @@ class SpendTest(unittest.TestCase):
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], VERSION)
             self.assertEqual(conn.execute("SELECT daily_cap FROM claude_accounts").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM claude_spend").fetchone()[0], 0)
+
+
+class ConversationCostTest(unittest.TestCase):
+    def test_the_cost_of_the_requests_before_is_not_counted_again(self):
+        # Claude reports what the whole conversation cost so far.
+        bin_dir = Path(tempfile.mkdtemp())
+        script = bin_dir / "claude"
+        script.write_text(f"""#!/bin/sh
+cat > /dev/null
+total=$(head -1 {bin_dir}/totals); sed -i 1d {bin_dir}/totals
+echo '{{"type": "result", "is_error": false, "session_id": "s", "num_turns": 1, "structured_output": {{}}, "total_cost_usd": '$total'}}'
+""")
+        script.chmod(0o755)
+        (bin_dir / "totals").write_text("0.5\n0.75\n2\n0.25\n")
+        cfg = make_cfg(Path(tempfile.mkdtemp()))
+        bus = {name: os.environ[name] for name in BUS_ENV if name in os.environ}
+        env = {**bus, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CLAUDE_CONFIG_DIR": str(bin_dir)}
+        session = ClaudeSession(Path(tempfile.mkdtemp()), env, cfg)
+        with runlog.recording() as record:
+            for _ in range(3):
+                session.ask("p", "Read", {})
+            self.assertEqual((record.cost, record.turns), (2, 3))
+            ClaudeSession(Path(tempfile.mkdtemp()), env, cfg).ask("p", "Read", {})  # a conversation of its own
+            self.assertEqual(record.cost, 2.25)
 
 
 if __name__ == "__main__":

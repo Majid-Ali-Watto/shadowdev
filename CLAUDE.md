@@ -258,6 +258,14 @@ Keep to these boundaries when adding code; docs/ARCHITECTURE.md "Adding things" 
 - `clients/refusals.REFUSALS` (tokens a platform keeps refusing, not sent again) is global: `build_app` and
   `server_base.Env` reset it (`AccountGuard.install`); a test that builds neither and counts refusals configures it.
   A new client that sends a developer's token goes through `refusals.guarded`.
+- `evals/` measures what tests can't: real Claude runs on made-up issues (`python -m evals.run`), pull requests to review
+  (`evals.review`), what comes after a pull request (`evals.followup`: comments, CI, conflicts) and the small model's
+  decisions (`evals.small`), with tokens and cost. They use the developer's own
+  Claude login and cost usage, so only people start them: before and after a change to a prompt, a schema or a model
+  (`--save before.json`, then `--against before.json`; `--repeats 3`, as answers vary). `tests/test_evals.py` checks the cases offline.
+- A conversation sends one answer schema from start to end (`ClaudeSession(answers=...)`): Claude Code puts the schema
+  before the conversation, so another one makes Claude read all of it again at full price instead of from its cache.
+- `total_cost_usd` is the cost of the whole conversation so far; `ClaudeSession._new_cost` takes what one request added.
 - `tests/__init__.py` points `tempfile` at one folder that is deleted when the tests end; keep using
   `tempfile.mkdtemp()` in tests, never a fixed path.
 - Don't name a module under `shadowdev/` `test*.py`: unittest discovery would import it as a test.

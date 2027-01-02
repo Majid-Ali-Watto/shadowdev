@@ -124,7 +124,17 @@ def _call(params: object, tools: Mapping[str, Tool], user_id: int) -> dict:
         return {"content": [{"type": "text", "text": str(e)}], "isError": True}
     if isinstance(data, dict):
         data = {"notice": DATA_NOTICE, **data}  # marks the payload as data wherever a tool's result goes
-    return {"content": [{"type": "text", "text": json.dumps(data, indent=2, ensure_ascii=False)}], "isError": False}
+    return {"content": [{"type": "text", "text": compact(data)}], "isError": False}
+
+
+def compact(data: object) -> str:
+    """JSON for a model that pays for every character: no spaces, and no fields without a value. An empty list stays:
+    that there is nothing is an answer."""
+    def filled(value: object) -> object:
+        if isinstance(value, dict):
+            return {key: filled(item) for key, item in value.items() if item is not None and item != ""}
+        return [filled(item) for item in value] if isinstance(value, list) else value
+    return json.dumps(filled(data), separators=(",", ":"), ensure_ascii=False)
 
 
 def check(schema: dict, value: object, name: str = "arguments") -> str | None:

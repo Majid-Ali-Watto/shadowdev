@@ -171,6 +171,11 @@ def _one_line(text: str, limit: int = LOG_TEXT_CHARS) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
+def one_of(answers: dict[str, dict]) -> dict:
+    """One schema for several kinds of answers, of which each reply gives one, in the field of its name."""
+    return {"type": "object", "properties": answers, "minProperties": 1, "maxProperties": 1, "additionalProperties": False}
+
+
 class ClaudeSession:
     """One headless Claude Code conversation, confined to a workspace, as one developer. With an account of
     another AI, the same through its API (`api`: api_agent.Conversation).
@@ -190,7 +195,8 @@ class ClaudeSession:
     """
 
     def __init__(self, cwd: Path, env: dict, cfg: Config, label: str = "claude", cancel: CancelToken = NEVER,
-                 model: str | None = None, effort: str | None = None, spares: list[dict] | None = None):
+                 model: str | None = None, effort: str | None = None, spares: list[dict] | None = None,
+                 answers: dict[str, dict] | None = None):
         self.cwd = cwd
         self.env = env
         self.spares = spares if spares is not None else []  # shared by the sessions of a run
@@ -199,7 +205,12 @@ class ClaudeSession:
         self.cancel = cancel
         self.model = model  # None: the Claude account's default
         self.effort = effort
+        # The schemas this conversation will be asked for, by name. Claude Code sends the answer's schema before the
+        # conversation, so another one makes Claude read all of it again at full price instead of from the cache: these
+        # are sent as one schema that stays the same (see one_of).
+        self.answers = answers or {}
         self.session_id: str | None = None
+        self._reported = 0.0  # what this conversation had cost by Claude's last report
         account = env.get(API_ACCOUNT)
         self.api = Conversation(account, cfg, cwd, env["CLAUDE_CONFIG_DIR"], label, cancel) if account else None
 
@@ -253,6 +264,19 @@ class ClaudeSession:
                 return self.api.ask(prompt, tools, schema, self.model)
             except HTTPError as e:
                 raise (ClaudeRefused(str(e), self.env["CLAUDE_CONFIG_DIR"]) if e.status == 401 else RuntimeError(str(e))) from e
+        name = next((name for name, known in self.answers.items() if known == schema), None)
+        if not name:
+            return self._answer(prompt, tools, schema)
+        prompt += f"\n\nGive your answer in the field `{name}`, and no other field."
+        for _ in range(2):
+            answer = self._answer(prompt, tools, one_of(self.answers))
+            if name in answer:
+                return answer[name]
+            prompt = f"Your answer was not in the field `{name}`. Give it again, there."
+        raise RuntimeError(f"claude did not answer in {name}")
+
+    def _answer(self, prompt: str, tools: str, schema: dict) -> dict:
+        """What Claude answers, after any wait or change of account at a usage limit."""
         resume = self.session_id
         while True:
             account = self.env.get("CLAUDE_CONFIG_DIR", "")
@@ -272,6 +296,13 @@ class ClaudeSession:
                 prompt, resume = CONTINUE, working
         self.session_id = result["session_id"]
         return result["structured_output"]
+
+    def _new_cost(self, total, resumed: bool) -> float | None:
+        """The cost of one request: Claude reports that of its whole conversation, with the requests before it."""
+        if not isinstance(total, int | float):
+            return None
+        before, self._reported = self._reported if resumed else 0.0, total
+        return total - before if total >= before else total
 
     def _request(self, prompt: str, tools: str, schema: dict, resume: str | None, account: str
                  ) -> tuple[dict | None, str | None, str | None]:
@@ -335,8 +366,9 @@ class ClaudeSession:
                     raise RuntimeError(f"claude timed out after {timeout}s")
                 stderr.seek(0)
                 return None, working, f"claude exited {proc.returncode} without a result: {stderr.read()[-2000:]}"
-        runlog.add_usage(result.get("total_cost_usd"), result.get("num_turns"))
-        limits.SPEND.add(account, result.get("total_cost_usd"), time.time())
+        cost = self._new_cost(result.get("total_cost_usd"), bool(resume))
+        runlog.add_usage(cost, result.get("num_turns"))
+        limits.SPEND.add(account, cost, time.time())
         if result.get("is_error"):
             return None, working, f"claude failed: {str(result.get('result'))[:2000]}"
         if "structured_output" not in result:

@@ -66,7 +66,7 @@ def step(name: str) -> None:
 
 
 def add_usage(cost, turns) -> None:
-    """What one Claude request took, from its result: `total_cost_usd` and `num_turns`."""
+    """What one Claude request took: its cost in US dollars and its `num_turns`."""
     record = getattr(_run, "record", None)
     if record:
         record.cost += cost if isinstance(cost, int | float) else 0

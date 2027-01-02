@@ -311,7 +311,9 @@ def ask_guide(may_ask: bool, may_ask_developer: bool) -> str:
     waits = (f"""
 
 An issue with questions waits for the answers, so ask only what you cannot do without: at most
-{rules.MAX_QUESTIONS}, short and specific, and none for an issue you can work on.""" if may_ask or may_ask_developer else "")
+{rules.MAX_QUESTIONS}, short and specific, and none for an issue you can work on. Something with a
+sensible default is never a question, nor is what should happen in code the issue does not
+mention: take the default, and put it in `assumptions`.""" if may_ask or may_ask_developer else "")
     return "When the issue leaves something open:\n" + "\n".join(routes) + waits
 
 

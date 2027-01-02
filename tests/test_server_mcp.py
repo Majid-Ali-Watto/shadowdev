@@ -304,9 +304,13 @@ class McpToolsTest(McpWebTest):
         runs = self.data(self.token, "list_runs")["runs"]
         self.assertEqual(len(runs), 20)  # the default
         self.assertEqual([r["id"] for r in runs], list(reversed(ids))[:20])
+        self.assertEqual(self.data(self.token, "list_runs", {"status": "stopped"})["runs"], [])  # said, not left out
         self.assertEqual(len(self.data(self.token, "list_runs", {"limit": 50})["runs"]), 25)
         self.assertEqual(len(self.data(self.token, "list_runs", {"limit": 3})["runs"]), 3)
-        self.assertEqual(set(runs[0]), {"id", "issue", "project", "status", "stage", "updated_at", "pull_requests", "message"})
+        allowed = {"id", "issue", "project", "status", "stage", "updated_at", "pull_requests", "message"}
+        self.assertLessEqual({"id", "issue", "project", "status", "updated_at"}, set(runs[0]))
+        self.assertLessEqual(set(runs[0]), allowed)
+        self.assertNotIn(None, runs[0].values())  # the model pays for every character: no empty fields
 
     def test_list_runs_filters_by_status_in_the_recent_runs_vocabulary(self):
         self.make_run(self.uid, "MAR-1", status="done")
@@ -341,7 +345,7 @@ class McpToolsTest(McpWebTest):
         self.make_run(self.uid, "MAR-7", status="running", step="Claude analysis")
         data = self.data(self.token, "get_run", {"run": "MAR-7"})
         self.assertEqual((data["status"], data["stage"], data["step"]), ("running", "Analysing", "Claude analysis"))
-        self.assertIsNone(data["seconds"])
+        self.assertNotIn("seconds", data)
 
     def test_a_message_that_holds_a_secret_is_hidden_and_long_ones_are_cut(self):
         secret_run = self.make_run(self.uid, "MAR-8", status="failed", message=f"the key {SECRET} leaked")

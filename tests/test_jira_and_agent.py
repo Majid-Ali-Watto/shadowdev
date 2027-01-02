@@ -120,6 +120,36 @@ class StreamingClaudeTest(unittest.TestCase):
         ClaudeSession(Path(tempfile.mkdtemp()), env, self.cfg).ask("p", "Read", {})  # the account's default model
         self.assertNotIn("--model", (bin_dir / "args").read_text())
 
+    def test_every_step_of_a_conversation_sends_the_same_schema(self):
+        # Another schema would make Claude read the whole conversation again instead of taking it from its cache.
+        bin_dir = Path(tempfile.mkdtemp())
+        answers = [{"analysis": {"cause": "a"}}, {"analysis": {"cause": "b"}}, {"change": {"summary": "c"}}, {"other": 1}]
+        for n, answer in enumerate(answers):
+            (bin_dir / str(n)).write_text(json.dumps(
+                {"type": "result", "is_error": False, "session_id": "s-1", "structured_output": answer}))
+        script = bin_dir / "claude"
+        script.write_text(f"""#!/bin/sh
+cd {bin_dir}
+n=$(ls prompt-* 2>/dev/null | wc -l)
+cat > prompt-$n
+for a in "$@"; do [ "$last" = --json-schema ] && echo "$a" > schema-$n; last=$a; done
+cat $([ -f $n ] && echo $n || echo 3)
+""")
+        script.chmod(script.stat().st_mode | stat.S_IEXEC)
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "CLAUDE_CONFIG_DIR": str(bin_dir)}
+        cause = {"type": "object", "properties": {"cause": {"type": "string"}}, "required": ["cause"]}
+        change = {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}
+        session = ClaudeSession(Path(tempfile.mkdtemp()), env, self.cfg, answers={"analysis": cause, "change": change})
+        self.assertEqual(session.ask("why?", "Read", cause), {"cause": "a"})
+        self.assertEqual(session.ask("fix it", "Edit", change), {"summary": "c"})  # the first answer was in the wrong field
+        with self.assertRaisesRegex(RuntimeError, "did not answer in analysis"):
+            session.ask("why?", "Read", cause)
+        self.assertEqual(len({(bin_dir / f"schema-{n}").read_text() for n in range(5)}), 1)
+        schema = json.loads((bin_dir / "schema-0").read_text())
+        self.assertEqual((schema["additionalProperties"], schema["properties"]), (False, {"analysis": cause, "change": change}))
+        self.assertIn("field `analysis`", (bin_dir / "prompt-0").read_text())
+        self.assertIn("not in the field `change`", (bin_dir / "prompt-2").read_text())
+
     def test_errors_are_raised(self):
         env = self.fake_claude([{"type": "result", "is_error": True, "result": "Not logged in"}])
         with self.assertRaisesRegex(RuntimeError, "Not logged in"):

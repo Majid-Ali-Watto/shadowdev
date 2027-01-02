@@ -95,7 +95,8 @@ ShadowDev/
 │       ├── prompts.py     what Claude is asked, and checks that its answers are usable
 │       ├── guidance.py    the instruction files each repo keeps for AI tools
 │       ├── verify.py      sandboxed setup/test commands, JUnit results, base-branch baselines
-│       ├── agent.py       headless Claude Code session, as the developer; hands another AI's account to api_agent.py
+│       ├── agent.py       headless Claude Code session, as the developer; hands another AI's account to api_agent.py;
+│       │                  sends a run's answer schemas as one, so the prompt cache stays valid
 │       ├── api_agent.py   the same session with another AI, through its API; its file tools are toolbox.py, run in the sandbox
 │       ├── assistant.py   Claude reading a Slack message to themselves: what it asks for, and the answer (text only, no tools)
 │       ├── limits.py      the Claude account's usage limits and daily cap: holding runs, waiting for a reset
@@ -105,6 +106,7 @@ ShadowDev/
 │       ├── sandbox.py     bubblewrap sandbox for setup/test commands
 │       ├── cancel.py      stopping a run
 │       └── runlog.py      what a run logged and what Claude reported it cost, kept with the run
+├── evals/               real Claude runs on made-up work, with tokens and cost (`python -m evals.run`); no test starts them
 ├── deploy/              the service on each system: service.sh (make service, make docker-service), the systemd unit, the Docker settings (deploy/README.md)
 ├── tests/
 ├── Makefile           short names for the commands: `make` lists them
@@ -215,6 +217,7 @@ make test T=tests.test_server_runs.RunsWebTest.test_stop_button   # one test
 - `tests/test_forges.py` covers repo addresses and the other code hosts' clients, `tests/test_trackers.py` the issue trackers beside
   Jira, `tests/test_messengers.py` Mattermost and Teams, `tests/test_chat.py` the chat webhooks, and
   `tests/test_api_agent.py` another AI's session, against a provider faked on a local server and the real sandbox.
+- `tests/test_evals.py` checks the cases of `evals/` without Claude.
 - `tests/test_server_mcp.py` covers the MCP server over HTTP: the token (shown once, kept as a hash, replaced, revoked, expiring, a legacy token without expiry),
   the Bearer check, the Origin check and the body cap, the JSON-RPC protocol (negotiation, notifications, errors), the
   tools' schemas and output, their caps and secret hiding, and that one developer's token sees only their own runs.

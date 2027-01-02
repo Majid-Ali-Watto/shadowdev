@@ -82,6 +82,7 @@ class FakeClaude:
     def __init__(self, cwd, env, fixes, model=None, effort=None, **kw):
         self.cwd = cwd
         self.model, self.effort = model, effort
+        self.answers = kw.get("answers")
         self.env = env
         # Like the real CLI: a transcript of the session, which holds the code it read.
         transcript = Path(env["CLAUDE_CONFIG_DIR"]) / "projects" / str(cwd).replace("/", "-") / "session.jsonl"
@@ -217,6 +218,19 @@ class PipelineTest(unittest.TestCase):
         transcripts = list((self.cfg.data_dir / "claude").glob("*/projects/*/*.jsonl"))
         workspaces = list(self.cfg.worktree_root.iterdir()) if self.cfg.worktree_root.exists() else []
         return workspaces + transcripts
+
+    def test_every_session_of_a_run_is_asked_for_the_same_kinds_of_answers(self):
+        """What Claude Code sends before the conversation then stays the same, and comes from the cache."""
+        asked = []
+
+        class Asked(FakeClaude):
+            def ask(self, prompt, tools, schema):
+                asked.append(next((name for name, known in self.answers.items() if known == schema), None))
+                return super().ask(prompt, tools, schema)
+
+        self.assertEqual(self.run_pipeline([RIGHT_FIX], claude=Asked, publish=False)[0], "done")
+        self.assertEqual(asked, ["analysis", "change", "review", "proof"])
+        self.assertEqual(FakeClaude.instances[0].answers, FakeClaude.reviewers[0].answers)
 
     def test_another_ai_does_the_same_run_through_its_api(self):
         from shadowdev.models import ai
